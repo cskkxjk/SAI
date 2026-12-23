@@ -17,7 +17,7 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-html, body { margin: 0; height: 100%; }
+html, body { margin: 0; height: 100%; overflow: hidden; }
 body {
   font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC",
     "Noto Sans CJK SC", "Segoe UI", sans-serif;
@@ -172,8 +172,8 @@ button:disabled { cursor: not-allowed; }
 .path-line { margin: 12px 0 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 code { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; }
 
-.switch { display: inline-flex; align-items: center; width: 44px; height: 24px; cursor: pointer; justify-self: start; }
-.switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.switch { position: relative; display: inline-flex; align-items: center; width: 44px; height: 24px; cursor: pointer; justify-self: start; }
+.switch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .switch span { width: 42px; height: 24px; border-radius: 999px; background: #c6cad4; position: relative; transition: background 120ms; }
 .switch span::after { content: ""; position: absolute; width: 18px; height: 18px; left: 3px; top: 3px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px #0003; transition: transform 120ms; }
 .switch input:checked + span { background: var(--primary); }

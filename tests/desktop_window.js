@@ -362,3 +362,22 @@ test('启动校验失败不会触发自动隐藏', async () => {
   assert.equal(main.state.hideAfterStart, false);
   assert.equal(window.hideCount, 0);
 });
+
+test('开关的隐藏 input 以 .switch 为定位包含块，避免撑出页面外层滚动条', () => {
+  const css = fs.readFileSync(
+    path.join(ROOT, 'desktop', 'renderer', 'styles.css'), 'utf8');
+  const switchRule = css.match(/(?:^|\n)\.switch\s*\{([^}]*)\}/);
+  const inputRule = css.match(/\.switch input\s*\{([^}]*)\}/);
+  const documentRule = css.match(/html,\s*body\s*\{([^}]*)\}/);
+  assert.ok(switchRule, '缺少 .switch 样式');
+  assert.match(switchRule[1], /position:\s*relative/,
+    '.switch 必须是绝对定位 input 的包含块');
+  assert.ok(inputRule, '缺少 .switch input 样式');
+  assert.match(inputRule[1], /position:\s*absolute/);
+  assert.match(inputRule[1], /inset:\s*0/);
+  assert.match(inputRule[1], /width:\s*100%/);
+  assert.match(inputRule[1], /height:\s*100%/);
+  assert.ok(documentRule, '缺少 html/body 样式');
+  assert.match(documentRule[1], /overflow:\s*hidden/,
+    '根节点不应出现第二个滚动条');
+});
