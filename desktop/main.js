@@ -14,7 +14,6 @@ const path = require('node:path');
 
 const APP_TITLE = 'SAI 离线语音输入';
 const PROJECT_ROOT = path.resolve(__dirname, '..');
-const ASSET_ROOT = app.isPackaged ? path.join(process.resourcesPath, 'assets') : path.join(PROJECT_ROOT, 'assets');
 const WINDOW_STATE_FILE = 'electron-window-state.json';
 const BACKEND_EXE = process.platform === 'win32' ? 'SAI.exe' : 'SAI';
 const SHORTCUT_LABELS = {
@@ -37,6 +36,33 @@ let currentStatus = '未启动';
 let bridgeStderr = '';
 let trayRecording = false;
 let voiceRecording = false;
+let hideAfterStart = false;
+
+function findAssetRoot({
+  isPackaged = app.isPackaged,
+  resourcesPath = process.resourcesPath,
+  execPath = process.execPath,
+  projectRoot = PROJECT_ROOT,
+} = {}) {
+  const executableDir = path.dirname(execPath);
+  const candidates = isPackaged ? [
+    // electron-packager output / portable zip: resources/assets
+    path.join(resourcesPath, 'assets'),
+    // installer layout: <app>/gui/SAI Desktop.exe + <app>/assets
+    path.join(executableDir, '..', 'assets'),
+    path.join(executableDir, 'assets'),
+  ] : [path.join(projectRoot, 'assets')];
+  const hasIcon = (directory) => {
+    try {
+      return fs.statSync(path.join(directory, 'icon.ico')).size > 0;
+    } catch (_) {
+      return false;
+    }
+  };
+  return candidates.find(hasIcon) || path.join(projectRoot, 'assets');
+}
+
+const ASSET_ROOT = findAssetRoot();
 
 const backend = {
   processes: new Map(),
@@ -369,6 +395,7 @@ function stopMonitor() {
 }
 
 async function stopBackend(markStopped = true) {
+  hideAfterStart = false;
   backend.token += 1;
   backend.stopping = true;
   stopMonitor();
@@ -419,6 +446,7 @@ function collectStartupDetails(reason) {
 }
 
 async function failStartup(reason) {
+  hideAfterStart = false;
   const details = collectStartupDetails(reason);
   await stopBackend(false);
   setStatus('启动失败');
@@ -463,6 +491,10 @@ function pollChildren() {
       backend.running = true;
       setStatus(runningStatusText(applicationConfig));
       for (const file of backend.readyFiles.values()) unlinkQuiet(file);
+      if (hideAfterStart) {
+        hideAfterStart = false;
+        hideWindowToTray();
+      }
     }
   }
   refreshTrayRecording();
@@ -522,6 +554,7 @@ async function startBackend() {
       `端口 ${basePort} 被占用，改用 ${port}，正在加载模型...`);
     backend.deadline = Date.now() + 180000;
     spawnRole('server', token);
+    hideAfterStart = true;
     startMonitor();
     publishBackend();
     return { ok: true, port };
@@ -597,14 +630,18 @@ function createWindow() {
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 }
 
+function trayAvailable() {
+  return Boolean(tray && !(
+    typeof tray.isDestroyed === 'function' && tray.isDestroyed()));
+}
+
+function hideWindowToTray() {
+  if (!mainWindow || mainWindow.isDestroyed() || !trayAvailable()) return false;
+  mainWindow.hide();
+  return true;
+}
+
 async function handleWindowClose() {
-  const hasBackend = backend.running || backend.starting ||
-    backend.processes.size > 0;
-  if (!hasBackend) {
-    quitting = true;
-    app.quit();
-    return;
-  }
   let action = applicationConfig?.close_behavior || 'ask';
   if (action === 'ask') {
     const result = await dialog.showMessageBox(mainWindow, {
@@ -633,8 +670,18 @@ async function handleWindowClose() {
     }
   }
   if (action === 'tray') {
-    mainWindow.hide();
-    return;
+    if (hideWindowToTray()) return;
+    const unavailable = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      title: '无法最小化到托盘',
+      message: '托盘图标当前不可用，无法在后台继续运行。',
+      detail: `未找到可读取的托盘图标：${iconPath(false)}`,
+      buttons: ['直接关闭程序', '取消'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (unavailable.response !== 0) return;
   }
   quitting = true;
   await stopBackend(false);
@@ -643,9 +690,14 @@ async function handleWindowClose() {
 
 function createTray() {
   try {
+    const idleImage = nativeImage.createFromPath(iconPath(false));
+    if (idleImage.isEmpty()) {
+      throw new Error(`托盘图标文件缺失或无法读取：${iconPath(false)}`);
+    }
+    const recordingImage = nativeImage.createFromPath(iconPath(true));
     trayImages = {
-      false: nativeImage.createFromPath(iconPath(false)),
-      true: nativeImage.createFromPath(iconPath(true)),
+      false: idleImage,
+      true: recordingImage.isEmpty() ? idleImage : recordingImage,
     };
     tray = new Tray(trayImages.false);
     tray.setToolTip(APP_TITLE);
@@ -658,6 +710,11 @@ function createTray() {
     tray.on('click', () => showWindow());
     tray.on('double-click', () => showWindow());
   } catch (error) {
+    if (tray) {
+      try { tray.destroy(); } catch (_) { /* partially created */ }
+    }
+    tray = null;
+    trayImages = {};
     console.error('无法创建托盘图标:', error);
   }
 }
@@ -831,7 +888,44 @@ async function init() {
   }
 }
 
-if (!app.requestSingleInstanceLock()) {
+if (process.env.SAI_DESKTOP_TEST === '1') {
+  // 无窗口 Node 测试入口：只导出函数与可替换的模块状态，不注册 Electron 生命周期。
+  module.exports = {
+    backend,
+    state: {
+      get mainWindow() { return mainWindow; },
+      set mainWindow(value) { mainWindow = value; },
+      get tray() { return tray; },
+      set tray(value) { tray = value; },
+      get trayImages() { return trayImages; },
+      set trayImages(value) { trayImages = value; },
+      get bridge() { return bridge; },
+      set bridge(value) { bridge = value; },
+      get quitting() { return quitting; },
+      set quitting(value) { quitting = value; },
+      get applicationConfig() { return applicationConfig; },
+      set applicationConfig(value) { applicationConfig = value; },
+      get bootstrapState() { return bootstrapState; },
+      set bootstrapState(value) { bootstrapState = value; },
+      get currentStatus() { return currentStatus; },
+      set currentStatus(value) { currentStatus = value; },
+      get hideAfterStart() { return hideAfterStart; },
+      set hideAfterStart(value) { hideAfterStart = value; },
+      get trayRecording() { return trayRecording; },
+      set trayRecording(value) { trayRecording = value; },
+      get voiceRecording() { return voiceRecording; },
+      set voiceRecording(value) { voiceRecording = value; },
+    },
+    findAssetRoot,
+    createTray,
+    handleWindowClose,
+    hideWindowToTray,
+    pollChildren,
+    startBackend,
+    stopBackend,
+    stopMonitor,
+  };
+} else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', () => showWindow());

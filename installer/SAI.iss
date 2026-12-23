@@ -56,6 +56,10 @@ Type: filesandordirs; Name: "{app}\internal\pydoc_data"
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "assets\*,models\*,logs\*,20*\*,__pycache__\*,config_gui.json"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#SourceDir}\assets\icon.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "{#SourceDir}\assets\icon-recording.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
+; The Excludes pattern above also matches Electron's resources\assets; copy its
+; tray icons explicitly so the installed window can show them.
+Source: "{#SourceDir}\gui\resources\assets\icon.ico"; DestDir: "{app}\gui\resources\assets"; Flags: ignoreversion
+Source: "{#SourceDir}\gui\resources\assets\icon-recording.ico"; DestDir: "{app}\gui\resources\assets"; Flags: ignoreversion
 Source: "installed.flag"; DestDir: "{app}"; Flags: ignoreversion
 Source: "config_gui.json"; DestDir: "{app}"; Flags: ignoreversion
 
