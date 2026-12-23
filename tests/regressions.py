@@ -4,6 +4,8 @@ import importlib
 import io
 import json
 import os
+import socket
+import subprocess
 import sys
 import tempfile
 import tarfile
@@ -1481,6 +1483,169 @@ class RecordingRetentionTests(unittest.TestCase):
             for folder in (older, newer):
                 folder.mkdir(parents=True)
             self.assertEqual(audio_folder(root), newer)
+
+
+class ServerPortFallbackTests(unittest.TestCase):
+    """6016 被别的程序占用时，启动器改用空闲端口，并把该端口传给服务端和客户端。"""
+
+    def test_pick_free_port_skips_a_listening_port(self):
+        import gui_launcher
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as blocker:
+            blocker.bind(("127.0.0.1", 0))
+            blocker.listen(1)
+            busy = blocker.getsockname()[1]
+            self.assertTrue(gui_launcher.port_in_use(busy))
+            picked = gui_launcher.pick_free_port(busy)
+            self.assertIsNotNone(picked)
+            self.assertGreater(picked, busy)
+            self.assertFalse(gui_launcher.port_in_use(picked))
+
+    def test_server_and_client_read_the_port_from_the_environment(self):
+        result = subprocess.run(
+            [sys.executable, "-c",
+             "import config_server, config_client; "
+             "print(config_server.ServerConfig.port, config_client.ClientConfig.port)"],
+            cwd=str(ROOT), env=dict(os.environ, SAI_SERVER_PORT="6123"),
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "6123 6123")
+
+    def test_defaults_still_use_6016_without_the_environment_variable(self):
+        env = dict(os.environ)
+        env.pop("SAI_SERVER_PORT", None)
+        result = subprocess.run(
+            [sys.executable, "-c",
+             "import config_server, config_client; "
+             "print(config_server.ServerConfig.port, config_client.ClientConfig.port)"],
+            cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "6016 6016")
+
+    def test_launcher_spawns_children_with_the_chosen_port(self):
+        import gui_launcher
+        launcher = gui_launcher.Launcher.__new__(gui_launcher.Launcher)
+        launcher.processes = []
+        launcher.ready_files = {}
+        launcher.recording_files = {}
+        launcher._server_port = 6123
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "config_gui.json"
+            with patch.object(gui_launcher, "CONFIG", config), \
+                    patch.object(gui_launcher.subprocess, "Popen") as popen:
+                popen.return_value = Mock()
+                launcher._spawn("server")
+        env = popen.call_args.kwargs["env"]
+        self.assertEqual(env["SAI_SERVER_PORT"], "6123")
+
+    def test_windows_purge_kills_only_own_server(self):
+        import gui_launcher
+        launcher = gui_launcher.Launcher.__new__(gui_launcher.Launcher)
+        launcher._kill_tree = Mock()
+        with patch.object(gui_launcher.os, "name", "nt"), \
+                patch.object(gui_launcher.Launcher, "_default_port",
+                             staticmethod(lambda: 6016)), \
+                patch.object(gui_launcher.Launcher, "_windows_listener_pid",
+                             staticmethod(lambda port: 4242)), \
+                patch.object(gui_launcher.Launcher, "_windows_command_line",
+                             staticmethod(lambda pid: '"C:\\SAI\\SAI.exe" --server')):
+            launcher._purge_stale_server()
+        launcher._kill_tree.assert_called_once_with(4242)
+
+        other = gui_launcher.Launcher.__new__(gui_launcher.Launcher)
+        other._kill_tree = Mock()
+        with patch.object(gui_launcher.os, "name", "nt"), \
+                patch.object(gui_launcher.Launcher, "_default_port",
+                             staticmethod(lambda: 6016)), \
+                patch.object(gui_launcher.Launcher, "_windows_listener_pid",
+                             staticmethod(lambda port: 4242)), \
+                patch.object(gui_launcher.Launcher, "_windows_command_line",
+                             staticmethod(lambda pid: r"C:\Other\app.exe")):
+            other._purge_stale_server()
+        other._kill_tree.assert_not_called()
+
+
+class DesktopScalingTests(unittest.TestCase):
+    """显示缩放变大时，窗口和控件随之放大，且不会把内容挤出屏幕。"""
+
+    def test_ui_px_tracks_tk_scaling(self):
+        import tkinter as tk
+        from core.desktop_widgets import ui_px, ui_scale
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            root.tk.call("tk", "scaling", 2.0)
+            ratio = ui_scale(root)
+            self.assertAlmostEqual(ratio, 1.5, delta=0.02)
+            self.assertEqual(ui_px(20, root), round(20 * ratio))
+        finally:
+            root.destroy()
+
+    def test_scaled_launcher_keeps_controls_inside_window(self):
+        import tkinter as tk
+        import gui_launcher as gui
+        from core.desktop_widgets import ui_px
+
+        original = tk.Tk.__init__
+
+        def scaled_init(window, *args, **kwargs):
+            original(window, *args, **kwargs)
+            window.tk.call("tk", "scaling", 2.0)
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(tk.Tk, "__init__", scaled_init), \
+                patch.object(gui, "CONFIG", Path(directory) / "config_gui.json"), \
+                patch.object(gui.Launcher, "_start_tray",
+                             lambda self: setattr(self, "tray_icon", None)), \
+                patch.object(gui.Launcher, "_refresh_audio_devices", lambda self: None), \
+                patch.object(gui.Launcher, "_detect_hardware", lambda self: None), \
+                patch.object(gui.Launcher, "_auto_check_update", lambda self: None):
+            window = gui.Launcher()
+            try:
+                window.update()
+                _left, _top, work_w, work_h = gui.screen_work_area(window)
+                expected_width = min(ui_px(940, window),
+                                     max(640, work_w - 80))
+                self.assertEqual(window.winfo_width(), expected_width)
+                self.assertLessEqual(window.winfo_width(),
+                                     window.winfo_screenwidth() - 40)
+                self.assertLessEqual(window.winfo_height(), work_h)
+                self.assertLessEqual(
+                    window.start_button.winfo_rootx() + window.start_button.winfo_width(),
+                    window.winfo_rootx() + window.winfo_width())
+                self.assertLessEqual(
+                    window.start_button.winfo_rooty() + window.start_button.winfo_height(),
+                    window.winfo_rooty() + window.winfo_height())
+                self.assertLessEqual(
+                    window.page_title.winfo_y() + window.page_title.winfo_height(),
+                    window.page_subtitle.winfo_y())
+                window.minsize(1, 1)
+                window.geometry(f"{ui_px(760, window)}x{ui_px(600, window)}")
+                window.update()
+                self.assertTrue(window._live_resize)
+                self.assertIsNotNone(window._resize_cover)
+                window.after(350, window.quit)
+                window.mainloop()
+                self.assertTrue(window._action_stacked)
+                self.assertFalse(window._live_resize)
+                page = window.page_specs[0][0]
+                self.assertEqual(page.body.winfo_width(), page.canvas.winfo_width())
+                self.assertLessEqual(
+                    window.start_button.winfo_rootx() + window.start_button.winfo_width(),
+                    window.winfo_rootx() + window.winfo_width())
+                self.assertLessEqual(
+                    window.start_button.winfo_rooty() + window.start_button.winfo_height(),
+                    window.winfo_rooty() + window.winfo_height())
+                with patch.object(gui, "screen_work_area",
+                                  return_value=(0, 0, 1280, 720)):
+                    window._set_initial_geometry()
+                    window.update()
+                    window.after(250, window.quit)
+                    window.mainloop()
+                    self.assertLessEqual(window.winfo_width(), 1280)
+                    self.assertLessEqual(window.winfo_height(), 720)
+            finally:
+                window.destroy()
 
 
 if __name__ == "__main__":

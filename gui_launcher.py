@@ -9,6 +9,7 @@ import os
 import queue
 import re
 import signal
+import socket
 import subprocess
 import sys
 import tkinter as tk
@@ -32,7 +33,7 @@ from core.desktop_widgets import (
     BORDER, CARD_BG, DIVIDER, ERROR, FONT_FAMILY, HOVER_BG, PAGE_BG, PRIMARY,
     SELECTED_BG, SIDEBAR_BG, SUCCESS, TEXT, TEXT_SECONDARY, WARNING,
     Card, NavButton, PillButton, ScrollPage, ShortcutCapture, Switch,
-    ui_font, ui_font_size,
+    autowrap, ui_font, ui_font_size, ui_px,
 )
 from core.shortcut_keys import shortcut_label
 from config_client import __version__ as APP_VERSION
@@ -52,6 +53,60 @@ GGUF_MODELS = ("qwen_asr", "fun_asr_nano")
 
 
 APP_TITLE = "SAI 离线语音输入"
+
+
+def port_in_use(port):
+    """0.0.0.0:port 是否已被占用：试绑一下，绑不上就是被占用。"""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            if os.name == "nt":
+                # Windows 默认允许重复 bind，必须开独占才能看出端口是否已被占用
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            try:
+                sock.bind(("0.0.0.0", int(port)))
+            except OSError:
+                return True
+            return False
+    except (OSError, ValueError):
+        return False
+
+
+def pick_free_port(base_port, attempts=20):
+    """从 base_port 起找第一个没人监听的端口；都占用时返回 None。"""
+    try:
+        base_port = int(base_port)
+    except (TypeError, ValueError):
+        return None
+    if not 1 <= base_port <= 65535:
+        return None
+    for offset in range(0, attempts + 1):
+        candidate = base_port + offset
+        if candidate > 65535:
+            break
+        if not port_in_use(candidate):
+            return candidate
+    return None
+
+
+def screen_work_area(widget):
+    """返回屏幕可用区域（Windows 会排除任务栏），否则退回整块屏幕。"""
+    screen_w = widget.winfo_screenwidth()
+    screen_h = widget.winfo_screenheight()
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            rect = wintypes.RECT()
+            if ctypes.windll.user32.SystemParametersInfoW(
+                    0x0030, 0, ctypes.byref(rect), 0):
+                work_w = rect.right - rect.left
+                work_h = rect.bottom - rect.top
+                if (0 < work_w <= screen_w and 0 < work_h <= screen_h):
+                    return rect.left, rect.top, work_w, work_h
+        except Exception:
+            pass
+    return 0, 0, screen_w, screen_h
 
 
 def activate_existing():
@@ -165,8 +220,7 @@ class Launcher(tk.Tk):
         initialize_user_data()
         super().__init__()
         self.title(APP_TITLE)
-        self.geometry("940x800")
-        self.minsize(860, 640)
+        self._set_initial_geometry()
         self.resizable(True, True)
         try:
             self.iconbitmap(default=str(ROOT / "assets" / "icon.ico"))
@@ -203,6 +257,18 @@ class Launcher(tk.Tk):
         self.update_badge_visible = False
         self.update_state = update_checker.read_state()
         self.status = tk.StringVar(value="未启动")
+        self._server_port = None
+        self._action_stacked = None
+        self._action_wrap = None
+        self._live_resize = False
+        self._resize_job = None
+        self._last_root_size = None
+        self._deferred_wraps = []
+        self._resize_cover = None
+        self._resize_photo = None
+        self._resize_focus = None
+        self._pending_layout_pages = set()
+        self._page_layout_job = None
         self.vars = {
             "model_type": tk.StringVar(value=MODEL_CHOICES["qwen_asr"]),
             "qwen_quantization": tk.StringVar(value="q5_k"),
@@ -232,6 +298,7 @@ class Launcher(tk.Tk):
         self.paste_capture = None
         self._load()
         self._build()
+        self.bind("<Configure>", self._on_root_configure, add="+")
         self._start_tray()
         self.vars["model_type"].trace_add("write", lambda *_: self._update_model_info())
         self.vars["qwen_quantization"].trace_add("write", lambda *_: self._update_model_info())
@@ -254,8 +321,43 @@ class Launcher(tk.Tk):
         # 启动几秒后再检查更新，避免和模型/设备检测抢启动时间
         self.after(5000, self._auto_check_update)
 
+    def _set_initial_geometry(self):
+        """初始窗口按显示缩放放大，但始终留出屏幕边缘，避免内容被裁切。"""
+        left, top, work_w, work_h = screen_work_area(self)
+        width = min(ui_px(940, self), max(640, work_w - 80))
+        height = min(ui_px(800, self), max(480, work_h - 120))
+        min_width = min(ui_px(860, self), max(600, work_w - 160), width)
+        min_height = min(ui_px(640, self), max(420, work_h - 180), height)
+        x = left + max(0, (work_w - width) // 2)
+        y = top + max(0, (work_h - height) // 2)
+        self.geometry(f"{width}x{height}+{x}+{y}")
+        self.minsize(min_width, min_height)
+
+    def _fit_dialog(self, dialog, width, height, min_width=320, min_height=220):
+        """对话框同样随缩放放大，但不能超出屏幕；居中到主窗口上方。"""
+        left, top, work_w, work_h = screen_work_area(dialog)
+        width = min(ui_px(width, self), max(320, work_w - 80))
+        height = min(ui_px(height, self), max(220, work_h - 120))
+        dialog.minsize(min(ui_px(min_width, self), width),
+                       min(ui_px(min_height, self), height))
+        dialog.maxsize(max(320, work_w - 40), max(220, work_h - 80))
+        dialog.geometry(f"{width}x{height}")
+        dialog.update_idletasks()
+        w = dialog.winfo_width()
+        h = dialog.winfo_height()
+        x = self.winfo_rootx() + (self.winfo_width() - w) // 2
+        y = self.winfo_rooty() + (self.winfo_height() - h) // 2
+        x = min(max(left, x), max(left, left + work_w - w))
+        y = min(max(top, y), max(top, top + work_h - h))
+        dialog.geometry(f"+{x}+{y}")
+        return width, height
+
     def _configure_styles(self):
         style = ttk.Style(self)
+
+        def px(value):
+            return ui_px(value, self)
+
         try:
             style.theme_use("clam")
         except tk.TclError:
@@ -286,7 +388,7 @@ class Launcher(tk.Tk):
                         foreground=TEXT, font=ui_font(13, "bold"))
         style.configure("SidebarHint.TLabel", background=SIDEBAR_BG,
                         foreground=TEXT_SECONDARY, font=ui_font(8))
-        style.configure("TButton", padding=(14, 7), font=ui_font(9),
+        style.configure("TButton", padding=(px(14), px(7)), font=ui_font(9),
                         background=CARD_BG, foreground=TEXT, bordercolor=BORDER,
                         focuscolor=PRIMARY, relief="flat", borderwidth=1)
         style.map("TButton",
@@ -294,7 +396,7 @@ class Launcher(tk.Tk):
                               ("disabled", "#F5F5F6")],
                   foreground=[("disabled", "#B4B4BB")],
                   bordercolor=[("focus", PRIMARY)])
-        style.configure("Accent.TButton", padding=(16, 8), font=ui_font(9, "bold"),
+        style.configure("Accent.TButton", padding=(px(16), px(8)), font=ui_font(9, "bold"),
                         background=PRIMARY, foreground="#FFFFFF",
                         bordercolor=PRIMARY, focuscolor=PRIMARY, relief="flat",
                         borderwidth=1)
@@ -304,7 +406,7 @@ class Launcher(tk.Tk):
                   bordercolor=[("pressed", "#0064CB"), ("active", "#0A6FDB"),
                                ("disabled", "#A9CFFF")],
                   foreground=[("disabled", "#FFFFFF")])
-        style.configure("TEntry", padding=(8, 6), fieldbackground=CARD_BG,
+        style.configure("TEntry", padding=(px(8), px(6)), fieldbackground=CARD_BG,
                         background=CARD_BG, bordercolor=BORDER, lightcolor=BORDER,
                         darkcolor=BORDER, insertcolor=TEXT, foreground=TEXT)
         style.map("TEntry",
@@ -312,7 +414,7 @@ class Launcher(tk.Tk):
                   lightcolor=[("focus", PRIMARY)],
                   darkcolor=[("focus", PRIMARY)],
                   foreground=[("disabled", "#B4B4BB")])
-        style.configure("TCombobox", padding=(8, 5), fieldbackground=CARD_BG,
+        style.configure("TCombobox", padding=(px(8), px(5)), fieldbackground=CARD_BG,
                         background=CARD_BG, bordercolor=BORDER, lightcolor=BORDER,
                         darkcolor=BORDER, arrowcolor=TEXT_SECONDARY,
                         foreground=TEXT, selectbackground=CARD_BG,
@@ -334,7 +436,7 @@ class Launcher(tk.Tk):
         style.configure("Slim.Vertical.TScrollbar", background="#C1C1C6",
                         troughcolor=PAGE_BG, bordercolor=PAGE_BG,
                         lightcolor="#C1C1C6", darkcolor="#C1C1C6",
-                        arrowcolor=PAGE_BG, arrowsize=10, width=10,
+                        arrowcolor=PAGE_BG, arrowsize=px(10), width=px(10),
                         relief="flat", borderwidth=0)
         style.map("Slim.Vertical.TScrollbar",
                   background=[("active", "#A8A8AD")],
@@ -343,7 +445,7 @@ class Launcher(tk.Tk):
         style.configure("Slim.Horizontal.TScrollbar", background="#C1C1C6",
                         troughcolor=PAGE_BG, bordercolor=PAGE_BG,
                         lightcolor="#C1C1C6", darkcolor="#C1C1C6",
-                        arrowcolor=PAGE_BG, arrowsize=10, width=10,
+                        arrowcolor=PAGE_BG, arrowsize=px(10), width=px(10),
                         relief="flat", borderwidth=0)
         style.map("Slim.Horizontal.TScrollbar",
                   background=[("active", "#A8A8AD")],
@@ -352,7 +454,7 @@ class Launcher(tk.Tk):
         style.configure("Card.Slim.Vertical.TScrollbar", background="#C1C1C6",
                         troughcolor=CARD_BG, bordercolor=CARD_BG,
                         lightcolor="#C1C1C6", darkcolor="#C1C1C6",
-                        arrowcolor=CARD_BG, arrowsize=10, width=10,
+                        arrowcolor=CARD_BG, arrowsize=px(10), width=px(10),
                         relief="flat", borderwidth=0)
         style.map("Card.Slim.Vertical.TScrollbar",
                   background=[("active", "#A8A8AD")],
@@ -361,13 +463,13 @@ class Launcher(tk.Tk):
         style.configure("Card.Slim.Horizontal.TScrollbar", background="#C1C1C6",
                         troughcolor=CARD_BG, bordercolor=CARD_BG,
                         lightcolor="#C1C1C6", darkcolor="#C1C1C6",
-                        arrowcolor=CARD_BG, arrowsize=10, width=10,
+                        arrowcolor=CARD_BG, arrowsize=px(10), width=px(10),
                         relief="flat", borderwidth=0)
         style.map("Card.Slim.Horizontal.TScrollbar",
                   background=[("active", "#A8A8AD")],
                   lightcolor=[("active", "#A8A8AD")],
                   darkcolor=[("active", "#A8A8AD")])
-        style.configure("Horizontal.TProgressbar", thickness=6, background=PRIMARY,
+        style.configure("Horizontal.TProgressbar", thickness=px(6), background=PRIMARY,
                         troughcolor="#E4E4E6", bordercolor="#E4E4E6",
                         lightcolor=PRIMARY, darkcolor=PRIMARY)
         style.configure("TRadiobutton", background=PAGE_BG, foreground=TEXT,
@@ -378,8 +480,8 @@ class Launcher(tk.Tk):
         style.map("TCheckbutton", background=[("active", PAGE_BG)])
         style.configure("TNotebook", background=CARD_BG, borderwidth=0,
                         bordercolor=CARD_BG, lightcolor=CARD_BG, darkcolor=CARD_BG,
-                        tabmargins=(0, 2, 0, 0))
-        style.configure("TNotebook.Tab", padding=(16, 7), font=ui_font(9),
+                         tabmargins=(0, px(2), 0, 0))
+        style.configure("TNotebook.Tab", padding=(px(16), px(7)), font=ui_font(9),
                         background=CARD_BG, foreground=TEXT_SECONDARY, borderwidth=0,
                         bordercolor=CARD_BG, lightcolor=CARD_BG, darkcolor=CARD_BG,
                         focuscolor=CARD_BG)
@@ -388,14 +490,14 @@ class Launcher(tk.Tk):
                   foreground=[("selected", TEXT), ("active", TEXT)],
                   font=[("selected", ui_font(9, "bold"))])
         style.configure("Treeview", background=CARD_BG, fieldbackground=CARD_BG,
-                        foreground=TEXT, rowheight=26, borderwidth=0,
+                        foreground=TEXT, rowheight=px(26), borderwidth=0,
                         bordercolor=CARD_BG, lightcolor=CARD_BG, darkcolor=CARD_BG,
                         font=ui_font(9))
         style.map("Treeview", background=[("selected", SELECTED_BG)],
                   foreground=[("selected", TEXT)])
         style.configure("Treeview.Heading", background="#F5F5F5",
                         foreground=TEXT_SECONDARY, relief="flat",
-                        font=ui_font(9, "bold"), padding=(8, 6))
+                        font=ui_font(9, "bold"), padding=(px(8), px(6)))
         style.map("Treeview.Heading", background=[("active", "#ECECEC")])
 
     def _load(self):
@@ -425,10 +527,11 @@ class Launcher(tk.Tk):
 
     def _build(self):
         shell = tk.Frame(self, background=SIDEBAR_BG)
+        self._shell = shell
         shell.pack(fill="both", expand=True)
         shell.rowconfigure(0, weight=1)
         shell.columnconfigure(2, weight=1)
-        sidebar = tk.Frame(shell, background=SIDEBAR_BG, width=210)
+        sidebar = tk.Frame(shell, background=SIDEBAR_BG, width=ui_px(210, self))
         sidebar.grid(row=0, column=0, sticky="nsw")
         sidebar.pack_propagate(False)
         tk.Frame(shell, background=DIVIDER, width=1).grid(row=0, column=1, sticky="ns")
@@ -468,7 +571,7 @@ class Launcher(tk.Tk):
 
     def _build_sidebar(self, sidebar):
         brand = tk.Frame(sidebar, background=SIDEBAR_BG)
-        brand.pack(fill="x", padx=22, pady=(26, 18))
+        brand.pack(fill="x", padx=ui_px(22, self), pady=(ui_px(26, self), ui_px(18, self)))
         brand_row = tk.Frame(brand, background=SIDEBAR_BG)
         brand_row.pack(anchor="w", fill="x")
         ttk.Label(brand_row, text="SAI",
@@ -478,54 +581,126 @@ class Launcher(tk.Tk):
             brand_row, "new", command=self._open_update_dialog, kind="badge",
             width=42, height=20, radius=10, background=SIDEBAR_BG,
             font=ui_font(8, "bold"), padx=6)
-        ttk.Label(brand, text="离线语音输入 · AI 智能体控制",
-                  style="SidebarHint.TLabel").pack(anchor="w", pady=(3, 0))
+        self.sidebar_hint = ttk.Label(brand, text="离线语音输入 · AI 智能体控制",
+                                      style="SidebarHint.TLabel", justify="left")
+        self.sidebar_hint.pack(anchor="w", pady=(ui_px(3, self), 0))
+        autowrap(self.sidebar_hint, brand, minimum=ui_px(80, self))
         self.nav_buttons = []
         for page, title, _subtitle in self.page_specs:
             button = NavButton(sidebar, title, background=SIDEBAR_BG)
             button.command = lambda target=page, item=button: self._show_page(target, item)
-            button.pack(fill="x", padx=12, pady=2)
+            button.pack(fill="x", padx=ui_px(12, self), pady=ui_px(2, self))
             self.nav_buttons.append(button)
 
     def _build_header(self, content):
-        header = tk.Frame(content, background=PAGE_BG, height=68)
+        header = tk.Frame(content, background=PAGE_BG)
         header.grid(row=0, column=0, sticky="ew")
-        header.grid_propagate(False)
         header.columnconfigure(0, weight=1)
         self.page_title = ttk.Label(header, text="", style="Header.TLabel")
-        self.page_title.grid(row=0, column=0, sticky="sw", padx=26, pady=(16, 0))
+        self.page_title.grid(row=0, column=0, sticky="sw",
+                             padx=ui_px(26, self), pady=(ui_px(14, self), 0))
         self.page_subtitle = ttk.Label(header, text="", style="HeaderSub.TLabel")
-        self.page_subtitle.grid(row=1, column=0, sticky="nw", padx=26, pady=(3, 0))
+        self.page_subtitle.grid(row=1, column=0, sticky="nw",
+                                padx=ui_px(26, self),
+                                pady=(ui_px(3, self), ui_px(8, self)))
+        inset = ui_px(52, self)
+        autowrap(self.page_title, header, inset=inset)
+        autowrap(self.page_subtitle, header, inset=inset)
         tk.Frame(content, background=DIVIDER, height=1).grid(row=1, column=0,
                                                              sticky="ew")
 
     def _build_action_bar(self, content):
         tk.Frame(content, background=DIVIDER, height=1).grid(row=3, column=0,
                                                              sticky="ew")
-        bar = tk.Frame(content, background=PAGE_BG, height=64)
+        bar = tk.Frame(content, background=PAGE_BG)
         bar.grid(row=4, column=0, sticky="ew")
-        bar.grid_propagate(False)
         bar.columnconfigure(1, weight=1)
-        self.status_dot = tk.Canvas(bar, width=10, height=10, background=PAGE_BG,
+        self._action_bar = bar
+        self.status_dot = tk.Canvas(bar, width=ui_px(10, self),
+                                    height=ui_px(10, self), background=PAGE_BG,
                                     highlightthickness=0)
-        self.status_dot.grid(row=0, column=0, sticky="w", padx=(26, 8))
-        ttk.Label(bar, textvariable=self.status,
-                  style="Status.TLabel").grid(row=0, column=1, sticky="w")
+        self._status_label = ttk.Label(bar, textvariable=self.status,
+                                       style="Status.TLabel", justify="left")
+        self.status_dot.grid(row=0, column=0, sticky="w",
+                             padx=(ui_px(26, self), ui_px(8, self)),
+                             pady=ui_px(15, self))
+        self._status_label.grid(row=0, column=1, sticky="w",
+                                pady=ui_px(15, self))
         buttons = tk.Frame(bar, background=PAGE_BG)
-        buttons.grid(row=0, column=2, sticky="e", padx=(12, 24))
+        self._action_buttons = buttons
+        buttons.grid(row=0, column=2, sticky="e",
+                     padx=(ui_px(12, self), ui_px(24, self)),
+                     pady=ui_px(15, self))
         self.stop_button = PillButton(buttons, "停止", command=self._stop_processes,
                                       kind="danger", width=88, background=PAGE_BG)
-        self.stop_button.pack(side="left", padx=(0, 10))
+        self.stop_button.pack(side="left", padx=(0, ui_px(10, self)))
         self.save_button = PillButton(buttons, "保存设置", command=self._save,
                                       kind="secondary", width=100, background=PAGE_BG)
-        self.save_button.pack(side="left", padx=(0, 10))
+        self.save_button.pack(side="left", padx=(0, ui_px(10, self)))
         self.start_button = PillButton(buttons, "保存并启动", command=self._start,
                                        kind="primary", width=116, background=PAGE_BG)
         self.start_button.pack(side="left")
+        bar.bind("<Configure>", self._layout_action_bar, add="+")
         self.status.trace_add("write", lambda *_: self._refresh_status())
         self._refresh_status()
+        self.after_idle(self._layout_action_bar)
+
+    def _layout_action_bar(self, event=None):
+        """状态文字与按钮：窄时分成两行，宽时保持一行，避免按钮被挤出窗口。"""
+        bar = getattr(self, "_action_bar", None)
+        if bar is None:
+            return
+        if event is not None and self._live_resize:
+            return
+        width = event.width if event is not None else bar.winfo_width()
+        if width <= 1:
+            width = max(1, self.winfo_width() - ui_px(211, self))
+        buttons_need = self._action_buttons.winfo_reqwidth()
+        side = ui_px(26 + 8, self) + ui_px(12 + 24, self)
+        stacked = width < buttons_need + side + ui_px(210, self)
+        if stacked:
+            wrap = max(ui_px(80, self), width - ui_px(26 + 8 + 24, self))
+        else:
+            wrap = max(ui_px(80, self),
+                       width - buttons_need - side - ui_px(4, self))
+        state = (bool(stacked), int(wrap))
+        if state == (self._action_stacked, self._action_wrap):
+            return
+        self._action_stacked, self._action_wrap = state
+        self._status_label.configure(wraplength=wrap)
+        dot_pad = ui_px(26, self), ui_px(8, self)
+        edge = ui_px(24, self)
+        gap = ui_px(12, self)
+        if stacked:
+            self.status_dot.grid_configure(
+                row=0, column=0, columnspan=1, sticky="w", padx=dot_pad,
+                pady=(ui_px(14, self), 0))
+            self._status_label.grid_configure(
+                row=0, column=1, columnspan=2, sticky="w",
+                padx=(0, edge), pady=(ui_px(14, self), 0))
+            self._action_buttons.grid_configure(
+                row=1, column=0, columnspan=3, sticky="e",
+                padx=(ui_px(26, self), edge),
+                pady=(ui_px(8, self), ui_px(14, self)))
+        else:
+            self.status_dot.grid_configure(
+                row=0, column=0, columnspan=1, sticky="w", padx=dot_pad,
+                pady=ui_px(15, self))
+            self._status_label.grid_configure(
+                row=0, column=1, columnspan=1, sticky="w",
+                padx=(0, 0), pady=ui_px(15, self))
+            self._action_buttons.grid_configure(
+                row=0, column=2, columnspan=1, sticky="e",
+                padx=(gap, edge), pady=ui_px(15, self))
 
     def _show_page(self, page, selected=None):
+        # 只让当前页参与尺寸计算；把其它页 grid_remove 后，拖动窗口时
+        # Tk 不用为 4 个页面反复排版，界面切换本来也只需要一个页面。
+        for target, _title, _subtitle in self.page_specs:
+            if target is page:
+                target.grid()
+            else:
+                target.grid_remove()
         page.tkraise()
         hotword = getattr(self, "hotword_page", None)
         if hotword is not None:
@@ -537,6 +712,125 @@ class Launcher(tk.Tk):
                 self.page_title.configure(text=title)
                 self.page_subtitle.configure(text=subtitle)
                 break
+
+    def _on_root_configure(self, event):
+        """拖动窗口边框时先暂停页面重排，等尺寸停稳后再一次性排版。"""
+        if event.widget is not self:
+            return
+        self._note_root_size(event.width, event.height)
+
+    def _note_root_size(self, width, height):
+        size = (width, height)
+        if size == self._last_root_size:
+            return
+        if self._last_root_size is None:
+            # 首次显示按正常路径立即排版；只对之后的连续缩放启用延迟。
+            self._last_root_size = size
+            return
+        self._last_root_size = size
+        self._live_resize = True
+        self._begin_live_resize()
+        if self._resize_job is not None:
+            try:
+                self.after_cancel(self._resize_job)
+            except tk.TclError:
+                pass
+        self._resize_job = self.after(140, self._finish_live_resize)
+
+    def _begin_live_resize(self):
+        """拖动边框时用一张静态快照顶替复杂界面，松手后再恢复实际内容。"""
+        if self._resize_cover is not None:
+            return
+        cover = None
+        try:
+            if os.name == "nt":
+                from PIL import ImageGrab, ImageTk
+
+                bbox = (self.winfo_rootx(), self.winfo_rooty(),
+                        self.winfo_rootx() + self.winfo_width(),
+                        self.winfo_rooty() + self.winfo_height())
+                try:
+                    image = ImageGrab.grab(bbox=bbox, all_screens=True)
+                except TypeError:
+                    image = ImageGrab.grab(bbox=bbox)
+                self._resize_photo = ImageTk.PhotoImage(image, master=self)
+                cover = tk.Label(self, image=self._resize_photo,
+                                 background=PAGE_BG, bd=0, highlightthickness=0)
+                cover.image = self._resize_photo
+        except Exception:
+            cover = None
+        if cover is None:
+            self._resize_photo = None
+            cover = tk.Frame(self, background=PAGE_BG)
+            ttk.Label(cover, text="正在调整窗口大小…", style="Status.TLabel").place(
+                relx=0.5, rely=0.5, anchor="center")
+        try:
+            self._resize_focus = self.focus_get()
+        except (KeyError, tk.TclError):
+            self._resize_focus = None
+        self._shell.pack_forget()
+        cover.pack(fill="both", expand=True)
+        self._resize_cover = cover
+
+    def _finish_live_resize(self):
+        self._resize_job = None
+        self._live_resize = False
+        if self._resize_cover is not None:
+            try:
+                self._resize_cover.pack_forget()
+                self._resize_cover.destroy()
+            except tk.TclError:
+                pass
+            self._resize_cover = None
+            self._resize_photo = None
+        if self._shell is not None and not self._shell.winfo_manager():
+            self._shell.pack(fill="both", expand=True)
+        try:
+            # 先恢复 shell 并让 Tk 算出新的 viewport 宽度，再按这个最终宽度
+            # 排版一次；不能直接用缩放过程中的旧 pending 宽度，否则会多排一遍。
+            self.update_idletasks()
+        except tk.TclError:
+            pass
+        for page, _title, _subtitle in self.page_specs:
+            sync = getattr(page, "sync_to_viewport", None)
+            if sync is not None:
+                sync()
+        try:
+            self.update_idletasks()
+        except tk.TclError:
+            pass
+        pending = self._deferred_wraps
+        self._deferred_wraps = []
+        for retry in pending:
+            retry()
+        self._layout_action_bar()
+        focus = self._resize_focus
+        self._resize_focus = None
+        if focus is not None:
+            try:
+                if focus.winfo_exists():
+                    focus.focus_set()
+            except tk.TclError:
+                pass
+
+    def _queue_page_layout(self, page):
+        """合并同一轮事件里的多次宽度变化（Tk 版的 ResizeObserver + rAF）。"""
+        self._pending_layout_pages.add(page)
+        if self._page_layout_job is None:
+            self._page_layout_job = self.after_idle(self._flush_page_layouts)
+
+    def _flush_page_layouts(self):
+        self._page_layout_job = None
+        pages = list(self._pending_layout_pages)
+        self._pending_layout_pages.clear()
+        if self._live_resize:
+            return
+        for page in pages:
+            try:
+                if page.winfo_exists():
+                    page.apply_pending_size()
+            except tk.TclError:
+                pass
 
     def _refresh_status(self):
         if not hasattr(self, "status_dot"):
@@ -557,29 +851,26 @@ class Launcher(tk.Tk):
 
     def _card(self, parent, title):
         card = Card(parent, title=title)
-        card.pack(fill="x", pady=(0, 14))
+        card.pack(fill="x", pady=(0, ui_px(14, self)))
         return card.body
 
     @staticmethod
     def _autowrap(container, label, offset=8):
-        def resize(event):
-            width = max(180, event.width - offset)
-            if getattr(label, "_wrap_width", None) != width:
-                label._wrap_width = width
-                label.configure(wraplength=width)
-        container.bind("<Configure>", resize, add="+")
+        return autowrap(label, container, inset=offset)
 
     def _row(self, parent, row, label, widget, hint=None):
         parent.columnconfigure(1, weight=1)
         ttk.Label(parent, text=label, style="Field.TLabel").grid(
-            row=row, column=0, sticky="w", padx=(0, 16), pady=(7, 7))
-        widget.grid(row=row, column=1, sticky="e", pady=(7, 7))
+            row=row, column=0, sticky="w", padx=(0, ui_px(16, self)),
+            pady=(ui_px(7, self), ui_px(7, self)))
+        widget.grid(row=row, column=1, sticky="e",
+                    pady=(ui_px(7, self), ui_px(7, self)))
         next_row = row + 1
         if hint:
             hint_label = ttk.Label(parent, text=hint, style="Hint.TLabel",
                                    justify="left")
             hint_label.grid(row=next_row, column=0, columnspan=2, sticky="w",
-                            pady=(0, 6))
+                            pady=(0, ui_px(6, self)))
             self._autowrap(parent, hint_label)
             next_row += 1
         return next_row
@@ -587,18 +878,20 @@ class Launcher(tk.Tk):
     def _switch_row(self, parent, row, variable, title, hint, divider=True):
         parent.columnconfigure(1, weight=1)
         ttk.Label(parent, text=title, style="Field.TLabel").grid(
-            row=row, column=0, sticky="w", padx=(0, 16), pady=(8, 0))
+            row=row, column=0, sticky="w", padx=(0, ui_px(16, self)),
+            pady=(ui_px(8, self), 0))
         Switch(parent, variable, background=CARD_BG).grid(
-            row=row, column=1, sticky="e", pady=(8, 0))
+            row=row, column=1, sticky="e", pady=(ui_px(8, self), 0))
         hint_label = ttk.Label(parent, text=hint, style="Hint.TLabel",
                                justify="left")
         hint_label.grid(row=row + 1, column=0, columnspan=2, sticky="w",
-                        pady=(2, 6))
+                        pady=(ui_px(2, self), ui_px(6, self)))
         self._autowrap(parent, hint_label)
         if not divider:
             return row + 2
         tk.Frame(parent, background=DIVIDER, height=1).grid(
-            row=row + 2, column=0, columnspan=2, sticky="ew", pady=(0, 2))
+            row=row + 2, column=0, columnspan=2, sticky="ew",
+            pady=(0, ui_px(2, self)))
         return row + 3
 
     def _build_home_page(self, body):
@@ -622,8 +915,8 @@ class Launcher(tk.Tk):
         self.model_advice = ttk.Label(form, text="", style="Hint.TLabel",
                                       justify="left")
         self.model_advice.grid(row=row, column=0, columnspan=2, sticky="w",
-                               pady=(0, 10))
-        self._autowrap(form, self.model_advice, offset=6)
+                               pady=(0, ui_px(10, self)))
+        self._autowrap(form, self.model_advice, offset=ui_px(6, self))
         row += 1
         actions = ttk.Frame(form, style="Card.TFrame")
         actions.grid(row=row, column=0, columnspan=2, sticky="w")
@@ -634,18 +927,18 @@ class Launcher(tk.Tk):
         self.cancel_download_button = PillButton(
             actions, "取消下载", command=self.download_cancel.set, kind="secondary",
             width=96, background=CARD_BG)
-        self.cancel_download_button.pack(side="left", padx=(10, 0))
+        self.cancel_download_button.pack(side="left", padx=(ui_px(10, self), 0))
         self.cancel_download_button.configure(state="disabled")
         PillButton(actions, "刷新状态", command=self._update_model_info,
                    kind="secondary", width=96,
-                   background=CARD_BG).pack(side="left", padx=(10, 0))
+                   background=CARD_BG).pack(side="left", padx=(ui_px(10, self), 0))
         self.runtime_button = PillButton(
             actions, "修复运行库", command=self._repair_runtime, kind="secondary",
             width=112, background=CARD_BG)
-        self.runtime_button.pack(side="left", padx=(10, 0))
+        self.runtime_button.pack(side="left", padx=(ui_px(10, self), 0))
         self.download_progress = ttk.Progressbar(form, maximum=100)
         self.download_progress.grid(row=row + 1, column=0, columnspan=2,
-                                    sticky="ew", pady=(12, 0))
+                                    sticky="ew", pady=(ui_px(12, self), 0))
         self.download_progress.grid_remove()
         row += 2
         self.runtime_status = ttk.Label(form, text="", style="Field.TLabel")
@@ -654,7 +947,8 @@ class Launcher(tk.Tk):
                              "被杀毒软件破坏、误删或版本不符时会在“模型状态”旁提示，"
                              "点“修复运行库”可联网下载并校验后自动覆盖。")
         tk.Frame(form, background=DIVIDER, height=1).grid(
-            row=row, column=0, columnspan=2, sticky="ew", pady=(4, 6))
+            row=row, column=0, columnspan=2, sticky="ew",
+            pady=(ui_px(4, self), ui_px(6, self)))
         row += 1
         row = self._row(form, row, "推理后端", ttk.Combobox(
             form, textvariable=self.vars["onnx_provider"], state="readonly",
@@ -682,7 +976,7 @@ class Launcher(tk.Tk):
         self.audio_box.pack(side="left", fill="x", expand=True)
         PillButton(control, "刷新", command=lambda: self._refresh_audio_devices(True),
                    kind="secondary", width=64, height=32, background=CARD_BG,
-                   padx=10).pack(side="left", padx=(8, 0))
+                   padx=10).pack(side="left", padx=(ui_px(8, self), 0))
         row = self._row(form, 0, "录音设备", control,
                         hint="选择用于识别的麦克风；设备热插拔后点击刷新重新读取。")
         row = self._switch_row(
@@ -698,10 +992,10 @@ class Launcher(tk.Tk):
         data_row = ttk.Frame(form, style="Card.TFrame")
         self.data_dir_label = ttk.Label(data_row, text=str(DATA_DIR),
                                         style="Hint.TLabel")
-        self.data_dir_label.pack(side="left", padx=(0, 12))
+        self.data_dir_label.pack(side="left", padx=(0, ui_px(12, self)))
         PillButton(data_row, "更改...", command=self._change_data_dir,
                    kind="secondary", width=88, height=32, background=CARD_BG,
-                   padx=10).pack(side="right", padx=(8, 0))
+                   padx=10).pack(side="right", padx=(ui_px(8, self), 0))
         PillButton(data_row, "打开", command=self._open_data_folder,
                    kind="secondary", width=72, height=32, background=CARD_BG,
                    padx=10).pack(side="right")
@@ -826,7 +1120,7 @@ class Launcher(tk.Tk):
             "录音结束后匹配已录入的语音短语并整体替换（在「热词与替换」页录制）。")
         version_row = ttk.Frame(form, style="Card.TFrame")
         version_row.grid(row=row, column=0, columnspan=2, sticky="ew",
-                         pady=(4, 0))
+                         pady=(ui_px(4, self), 0))
         ttk.Label(version_row, text=f"当前版本 v{APP_VERSION}",
                   style="Hint.TLabel").pack(side="left")
         PillButton(version_row, "检查更新",
@@ -856,7 +1150,8 @@ class Launcher(tk.Tk):
             divider=False)
         self.api_test_result = tk.StringVar()
         test_row = ttk.Frame(form, style="Card.TFrame")
-        test_row.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(12, 0))
+        test_row.grid(row=row, column=0, columnspan=2, sticky="ew",
+                      pady=(ui_px(12, self), 0))
         self.api_test_button = PillButton(
             test_row, "测试连接", command=self._test_api, kind="secondary",
             width=96, background=CARD_BG)
@@ -864,29 +1159,31 @@ class Launcher(tk.Tk):
         self.api_test_label = ttk.Label(
             test_row, textvariable=self.api_test_result, style="Hint.TLabel",
             justify="left")
-        self.api_test_label.pack(side="left", padx=(12, 0))
-        self._autowrap(form, self.api_test_label, offset=140)
+        self.api_test_label.pack(side="left", padx=(ui_px(12, self), 0))
+        self._autowrap(form, self.api_test_label, offset=ui_px(140, self))
         row += 1
         warning = ttk.Label(
             form, text="录音将上传至所配置的服务，可能产生费用；密钥以明文保存在本机配置文件中。",
             style="Warning.TLabel", justify="left")
-        warning.grid(row=row, column=0, columnspan=2, sticky="w", pady=(12, 4))
+        warning.grid(row=row, column=0, columnspan=2, sticky="w",
+                     pady=(ui_px(12, self), ui_px(4, self)))
         self._autowrap(form, warning)
 
     def _build_hardware_page(self, body):
         card = Card(body, title="本机硬件")
-        card.pack(fill="x", pady=(0, 14))
+        card.pack(fill="x", pady=(0, ui_px(14, self)))
         form = card.body
         form.columnconfigure(0, weight=1)
         self.hardware_text = tk.Text(
             form, height=15, wrap="word", state="disabled", font=ui_font(9),
             background=CARD_BG, foreground=TEXT, relief="flat",
-            highlightthickness=0, borderwidth=0, padx=2, pady=2,
-            spacing1=2, spacing3=4)
+            highlightthickness=0, borderwidth=0,
+            padx=ui_px(2, self), pady=ui_px(2, self),
+            spacing1=ui_px(2, self), spacing3=ui_px(4, self))
         self.hardware_text.grid(row=0, column=0, sticky="nsew")
         hardware_buttons = ttk.Frame(form, style="Card.TFrame")
         hardware_buttons.grid(row=1, column=0, columnspan=2, sticky="w",
-                              pady=(14, 0))
+                              pady=(ui_px(14, self), 0))
         self.detect_button = PillButton(
             hardware_buttons, "重新检测", command=self._detect_hardware,
             kind="secondary", width=96, background=CARD_BG)
@@ -894,7 +1191,7 @@ class Launcher(tk.Tk):
         self.apply_hardware_button = PillButton(
             hardware_buttons, "应用建议到配置", command=self._apply_hardware,
             kind="primary", width=132, background=CARD_BG)
-        self.apply_hardware_button.pack(side="left", padx=(10, 0))
+        self.apply_hardware_button.pack(side="left", padx=(ui_px(10, self), 0))
         self.apply_hardware_button.configure(state="disabled")
 
     def _shortcut_entry(self, capture, paste=False):
@@ -1229,7 +1526,7 @@ class Launcher(tk.Tk):
             return
         self.update_badge_visible = visible
         if visible:
-            self.update_badge.pack(side="left", padx=(8, 0))
+            self.update_badge.pack(side="left", padx=(ui_px(8, self), 0))
         else:
             self.update_badge.pack_forget()
 
@@ -1311,27 +1608,29 @@ class Launcher(tk.Tk):
         self.update_dialog = dialog
         dialog.title(f"发现新版本 v{info.version}")
         dialog.transient(self)
-        dialog.minsize(520, 420)
-        dialog.geometry("620x560")
         dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
 
-        frame = ttk.Frame(dialog, padding=18)
+        frame = ttk.Frame(dialog, padding=ui_px(18, self))
         frame.pack(fill="both", expand=True)
         frame.rowconfigure(1, weight=1)
         frame.columnconfigure(0, weight=1)
 
         header = ttk.Frame(frame)
         header.grid(row=0, column=0, sticky="ew")
-        ttk.Label(header,
-                  text=f"发现新版本 v{info.version}（当前 v{APP_VERSION}）",
-                  style="Header.TLabel").pack(anchor="w")
+        title_label = ttk.Label(
+            header, text=f"发现新版本 v{info.version}（当前 v{APP_VERSION}）",
+            style="Header.TLabel", justify="left")
+        title_label.pack(anchor="w")
+        autowrap(title_label, header)
         published = info.published_at[:10]
         ttk.Label(header,
                   text=f"发布日期：{published}" if published else "GitHub 发布页有新版本",
-                  style="HeaderSub.TLabel").pack(anchor="w", pady=(2, 0))
+                  style="HeaderSub.TLabel").pack(
+                      anchor="w", pady=(ui_px(2, self), 0))
 
         notes_frame = ttk.Frame(frame)
-        notes_frame.grid(row=1, column=0, sticky="nsew", pady=(12, 10))
+        notes_frame.grid(row=1, column=0, sticky="nsew",
+                         pady=(ui_px(12, self), ui_px(10, self)))
         notes_frame.rowconfigure(0, weight=1)
         notes_frame.columnconfigure(0, weight=1)
         notes = self._release_notes_widget(notes_frame, info.notes)
@@ -1341,11 +1640,11 @@ class Launcher(tk.Tk):
         ttk.Label(frame, textvariable=status_var, style="Hint.TLabel",
                   justify="left").grid(row=2, column=0, sticky="w")
         progress = ttk.Progressbar(frame, maximum=100)
-        progress.grid(row=3, column=0, sticky="ew", pady=(6, 0))
+        progress.grid(row=3, column=0, sticky="ew", pady=(ui_px(6, self), 0))
         progress.grid_remove()
 
         buttons = ttk.Frame(frame)
-        buttons.grid(row=4, column=0, sticky="e", pady=(14, 0))
+        buttons.grid(row=4, column=0, sticky="e", pady=(ui_px(14, self), 0))
         # 便携版/源码运行时只下载安装包，不自动安装
         installable = (info.can_install and getattr(sys, "frozen", False)
                        and (APP_DIR / "installed.flag").is_file())
@@ -1356,24 +1655,21 @@ class Launcher(tk.Tk):
                    background=PAGE_BG).pack(side="right")
         PillButton(buttons, "跳过此版本",
                    command=lambda: self._skip_update(dialog), kind="ghost",
-                   background=PAGE_BG).pack(side="right", padx=(0, 10))
+                   background=PAGE_BG).pack(side="right", padx=(0, ui_px(10, self)))
         PillButton(buttons, "打开发布页",
                    command=lambda: webbrowser.open(info.page_url),
                    kind="secondary", background=PAGE_BG).pack(
-                       side="right", padx=(0, 10))
+                       side="right", padx=(0, ui_px(10, self)))
         action_button = PillButton(
             buttons, "下载并安装" if installable else "下载安装包",
             command=lambda: self._download_update(
                 dialog, progress, status_var, action_button, cancel_button),
             kind="primary", background=PAGE_BG)
-        action_button.pack(side="right", padx=(0, 10))
-        cancel_button.pack(side="right", padx=(0, 10))
+        action_button.pack(side="right", padx=(0, ui_px(10, self)))
+        cancel_button.pack(side="right", padx=(0, ui_px(10, self)))
         cancel_button.configure(state="disabled")
 
-        dialog.update_idletasks()
-        x = self.winfo_rootx() + (self.winfo_width() - dialog.winfo_width()) // 2
-        y = self.winfo_rooty() + (self.winfo_height() - dialog.winfo_height()) // 2
-        dialog.geometry(f"+{max(0, x)}+{max(0, y)}")
+        self._fit_dialog(dialog, 620, 560, 520, 420)
         dialog.grab_set()
 
     @staticmethod
@@ -1383,7 +1679,8 @@ class Launcher(tk.Tk):
                              highlightbackground=BORDER)
         widget = tk.Text(container, wrap="word", cursor="arrow",
                          background=CARD_BG, foreground=TEXT, relief="flat",
-                         highlightthickness=0, padx=10, pady=8,
+                         highlightthickness=0, padx=ui_px(10, container),
+                         pady=ui_px(8, container),
                          font=ui_font(9), state="normal")
         scrollbar = ttk.Scrollbar(container, orient="vertical",
                                   command=widget.yview)
@@ -1391,10 +1688,12 @@ class Launcher(tk.Tk):
         scrollbar.pack(side="right", fill="y")
         widget.pack(side="left", fill="both", expand=True)
         widget.tag_configure("heading", font=ui_font(10, "bold"),
-                             spacing1=8, spacing3=4)
+                             spacing1=ui_px(8, container),
+                             spacing3=ui_px(4, container))
         widget.tag_configure("bold", font=ui_font(9, "bold"))
         widget.tag_configure("code", background="#F1F1F3")
-        widget.tag_configure("bullet", lmargin1=16, lmargin2=30)
+        widget.tag_configure("bullet", lmargin1=ui_px(16, container),
+                             lmargin2=ui_px(30, container))
         for kind, segments in parse_release_notes(
                 notes or "（该版本没有填写更新说明）"):
             tags = ("heading",) if kind == "heading" else ()
@@ -1735,6 +2034,11 @@ class Launcher(tk.Tk):
             return
         self._stop_processes()
         self._purge_stale_server()
+        base_port = self._default_port()
+        self._server_port = pick_free_port(base_port)
+        if self._server_port is None:
+            self._fail("端口 %d 到 %d 都被占用，服务端无法启动。" % (base_port, base_port + 20))
+            return
         log_dir = CONFIG.parent / "logs"
         (log_dir / "asr-error.json").unlink(missing_ok=True)
         # 上次进程被强杀时留下的就绪/录音标记
@@ -1769,7 +2073,9 @@ class Launcher(tk.Tk):
                 self.status.set(report.summary)
         self.starting = True
         self.deadline = time.monotonic() + 180
-        self.status.set("正在加载模型...")
+        self.status.set(
+            "正在加载模型..." if self._server_port == base_port
+            else "端口 %d 被占用，改用 %d，正在加载模型..." % (base_port, self._server_port))
         self.start_button.configure(state="disabled")
         try:
             self._spawn("server")
@@ -1794,6 +2100,9 @@ class Launcher(tk.Tk):
                    SAI_READY_FILE=str(ready),
                    SAI_RECORDING_FLAG=str(recording),
                    PYTHONIOENCODING="utf-8")
+        server_port = vars(self).get("_server_port")
+        if server_port:
+            env["SAI_SERVER_PORT"] = str(server_port)
         with (log_dir / f"{role}_bootstrap.log").open("w", encoding="utf-8") as output:
             process = subprocess.Popen(
                 command, cwd=CONFIG.parent, env=env, stdin=subprocess.DEVNULL,
@@ -1919,23 +2228,16 @@ class Launcher(tk.Tk):
         dialog = tk.Toplevel(self)
         dialog.title("组件运行失败")
         dialog.transient(self)
-        dialog.minsize(520, 260)
 
-        screen_width = dialog.winfo_screenwidth()
-        screen_height = dialog.winfo_screenheight()
-        width = min(900, max(520, screen_width - 120))
-        height = min(620, max(260, screen_height - 120))
-        dialog.geometry(f"{width}x{height}")
-        dialog.maxsize(screen_width - 40, screen_height - 80)
-
-        frame = ttk.Frame(dialog, padding=16)
+        frame = ttk.Frame(dialog, padding=ui_px(16, self))
         frame.pack(fill="both", expand=True)
         frame.rowconfigure(0, weight=1)
         frame.columnconfigure(0, weight=1)
 
         text = tk.Text(frame, wrap="word", state="normal", font=ui_font(9),
                        background=CARD_BG, foreground=TEXT, relief="flat",
-                       highlightthickness=0, borderwidth=0, padx=10, pady=8)
+                       highlightthickness=0, borderwidth=0,
+                       padx=ui_px(10, self), pady=ui_px(8, self))
         text.insert("1.0", details)
         text.configure(state="disabled")
         text.grid(row=0, column=0, sticky="nsew")
@@ -1947,9 +2249,11 @@ class Launcher(tk.Tk):
         text.configure(yscrollcommand=scrollbar.set)
 
         ttk.Button(frame, text="关闭", command=dialog.destroy).grid(
-            row=1, column=0, columnspan=2, sticky="e", pady=(10, 0))
+            row=1, column=0, columnspan=2, sticky="e",
+            pady=(ui_px(10, self), 0))
         dialog.bind("<Escape>", lambda _event: dialog.destroy())
         dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
+        self._fit_dialog(dialog, 900, 620, 520, 260)
         dialog.grab_set()
         text.focus_set()
 
@@ -2000,14 +2304,67 @@ class Launcher(tk.Tk):
                 self._kill_tree(process.pid)
         self.processes = []
 
-    def _purge_stale_server(self):
-        """清理残留、仍占用端口的 SAI 服务端进程（含打包版）。"""
-        if os.name == "nt":
-            return
+    @staticmethod
+    def _default_port():
         try:
             from config_server import ServerConfig
-            port = int(ServerConfig.port)
+            return int(ServerConfig.port)
         except Exception:
+            return 6016
+
+    @staticmethod
+    def _windows_listener_pid(port):
+        """Windows：监听该端口的进程 PID；取不到返回 None。"""
+        try:
+            result = subprocess.run(
+                ["netstat", "-ano", "-p", "tcp"],
+                capture_output=True, text=True, timeout=5,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except Exception:
+            return None
+        suffix = ":" + str(port)
+        for line in result.stdout.splitlines():
+            parts = line.split()
+            if len(parts) < 5 or parts[0].upper() != "TCP":
+                continue
+            if parts[3].upper() != "LISTENING" or not parts[1].endswith(suffix):
+                continue
+            try:
+                return int(parts[4])
+            except ValueError:
+                continue
+        return None
+
+    @staticmethod
+    def _windows_command_line(pid):
+        try:
+            result = subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 "(Get-CimInstance Win32_Process -Filter 'ProcessId=%d').CommandLine" % int(pid)],
+                capture_output=True, text=True, timeout=15,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except Exception:
+            return ""
+        return (result.stdout or "").strip()
+
+    @staticmethod
+    def _is_own_server_command(command):
+        command = command or ""
+        return ("sai.py" in command or "start_server.py" in command
+                or ("--server" in command and "SAI" in command.upper()))
+
+    def _purge_stale_server(self):
+        """清理残留、仍占用端口的 SAI 服务端进程（含打包版）。"""
+        port = self._default_port()
+        if os.name == "nt":
+            pid = self._windows_listener_pid(port)
+            if pid is None:
+                return
+            if self._is_own_server_command(self._windows_command_line(pid)):
+                self._kill_tree(pid)
+                deadline = time.time() + 3
+                while time.time() < deadline and port_in_use(port):
+                    time.sleep(0.1)
             return
         try:
             result = subprocess.run(
@@ -2026,10 +2383,11 @@ class Launcher(tk.Tk):
                     capture_output=True, text=True, timeout=5).stdout
             except Exception:
                 continue
-            is_ours = ("sai.py" in command or "start_server.py" in command
-                       or ("--server" in command and "SAI" in command))
-            if is_ours:
+            if self._is_own_server_command(command):
                 self._kill_tree(pid)
+                deadline = time.time() + 3
+                while time.time() < deadline and port_in_use(port):
+                    time.sleep(0.1)
 
     def _stop_processes(self):
         if self.monitor is not None:
@@ -2078,7 +2436,7 @@ class Launcher(tk.Tk):
         dialog.transient(self)
         dialog.resizable(False, False)
 
-        frame = ttk.Frame(dialog, padding=16)
+        frame = ttk.Frame(dialog, padding=ui_px(16, self))
         frame.pack(fill="both", expand=True)
         ttk.Label(frame, text="关闭窗口时：").pack(anchor="w")
 
@@ -2088,7 +2446,7 @@ class Launcher(tk.Tk):
             frame, text="最小化到托盘，继续运行",
             variable=action, value="tray",
             state="normal" if tray_available else "disabled",
-        ).pack(anchor="w", pady=(10, 4))
+        ).pack(anchor="w", pady=(ui_px(10, self), ui_px(4, self)))
         ttk.Radiobutton(
             frame, text="直接关闭程序",
             variable=action, value="exit",
@@ -2098,10 +2456,10 @@ class Launcher(tk.Tk):
         ttk.Checkbutton(
             frame, text="记住我的选择",
             variable=remember,
-        ).pack(anchor="w", pady=(12, 4))
+        ).pack(anchor="w", pady=(ui_px(12, self), ui_px(4, self)))
 
         buttons = ttk.Frame(frame)
-        buttons.pack(fill="x", pady=(8, 0))
+        buttons.pack(fill="x", pady=(ui_px(8, self), 0))
 
         def confirm():
             selected = action.get()
@@ -2112,7 +2470,7 @@ class Launcher(tk.Tk):
             self._apply_close_action(selected)
 
         ttk.Button(buttons, text="取消", command=dialog.destroy).pack(
-            side="right", padx=(8, 0))
+            side="right", padx=(ui_px(8, self), 0))
         ttk.Button(buttons, text="确定", command=confirm).pack(side="right")
         dialog.bind("<Return>", lambda _event: confirm())
         dialog.bind("<Escape>", lambda _event: dialog.destroy())
@@ -2123,7 +2481,9 @@ class Launcher(tk.Tk):
         dialog.update_idletasks()
         x = self.winfo_rootx() + (self.winfo_width() - dialog.winfo_width()) // 2
         y = self.winfo_rooty() + (self.winfo_height() - dialog.winfo_height()) // 2
-        dialog.geometry(f"+{max(0, x)}+{max(0, y)}")
+        x = min(max(0, x), max(0, dialog.winfo_screenwidth() - dialog.winfo_width()))
+        y = min(max(0, y), max(0, dialog.winfo_screenheight() - dialog.winfo_height()))
+        dialog.geometry(f"+{x}+{y}")
 
     def _save_close_preference(self, action):
         try:

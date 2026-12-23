@@ -17,12 +17,12 @@ VSVersionInfo(
           '080404b0',
           [StringStruct('CompanyName', 'SAI'),
            StringStruct('FileDescription', 'SAI 离线语音输入'),
-           StringStruct('FileVersion', '1.0.6'),
+            StringStruct('FileVersion', '1.0.7'),
            StringStruct('InternalName', 'SAI'),
            StringStruct('LegalCopyright', 'MIT License'),
            StringStruct('OriginalFilename', 'SAI.exe'),
            StringStruct('ProductName', 'SAI'),
-           StringStruct('ProductVersion', '1.0.6')])
+            StringStruct('ProductVersion', '1.0.7')])
       ]),
     VarFileInfo([VarStruct('Translation', [2052, 1200])])
   ]

@@ -5,7 +5,7 @@
 #ifndef OutputPath
   #define OutputPath "..\dist\installer"
 #endif
-#define AppVersion "1.0.6"
+#define AppVersion "1.0.7"
 
 [Setup]
 AppId={{23100B11-53C4-4AFA-93E6-8C054B16B942}
@@ -24,7 +24,7 @@ WizardStyle=modern
 OutputDir={#OutputPath}
 OutputBaseFilename=sai-desktop-win-x64
 SetupIconFile=..\assets\icon.ico
-UninstallDisplayIcon={app}\SAI.exe
+UninstallDisplayIcon={app}\gui\SAI Desktop.exe
 LicenseFile=..\LICENSE
 Compression=lzma2/ultra64
 SolidCompression=yes
@@ -60,12 +60,12 @@ Source: "installed.flag"; DestDir: "{app}"; Flags: ignoreversion
 Source: "config_gui.json"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\SAI"; Filename: "{app}\SAI.exe"; WorkingDir: "{app}"
+Name: "{group}\SAI"; Filename: "{app}\gui\SAI Desktop.exe"; WorkingDir: "{app}"
 Name: "{group}\Uninstall SAI"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\SAI"; Filename: "{app}\SAI.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autodesktop}\SAI"; Filename: "{app}\gui\SAI Desktop.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\SAI.exe"; Description: "启动 SAI"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\gui\SAI Desktop.exe"; Description: "启动 SAI"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
 ; The pointer only tells the app where user data lives; the data itself stays.

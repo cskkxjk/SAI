@@ -66,6 +66,10 @@ def main():
     # Give them real streams so exceptions don't open invisible error dialogs.
     prepare_streams(DATA_DIR, role or os.environ.get("SAI_ROLE", "desktop"))
     multiprocessing.freeze_support()
+    if "--bridge" in sys.argv:
+        # Electron 桌面的无界面 Python 桥接进程（配置、模型、硬件、热词等）。
+        from desktop_bridge import main as bridge_main
+        return bridge_main()
     if "--self-test" in sys.argv:
         from core.desktop_selftest import run
         return run()

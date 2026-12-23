@@ -26,6 +26,35 @@ def ui_font_size(size: int) -> int:
     return size
 
 
+# Tk 的正数字号以 point 为单位，会随显示缩放（tk scaling）自动变大；
+# 边距、按钮宽高、侧栏宽度等像素尺寸也需要按同一倍率放大。
+BASE_TK_SCALING = 96.0 / 72.0
+
+
+def ui_scale(widget=None) -> float:
+    """返回相对 100% 显示缩放的界面倍率（只放大，不缩小）。"""
+    if IS_MACOS:
+        # macOS 的 Tk 不按 DPI 放大字号，字号已由 ui_font_size 放大。
+        return MAC_FONT_SCALE
+    try:
+        root = widget.winfo_toplevel() if widget is not None else tk._default_root
+        if root is None:
+            return 1.0
+        scaling = float(root.tk.call("tk", "scaling"))
+    except Exception:
+        # 单元测试里的未初始化 Tk 对象没有 Tcl 解释器，按 100% 处理。
+        return 1.0
+    return max(1.0, scaling / BASE_TK_SCALING)
+
+
+def ui_px(value, widget=None):
+    """把按 100% 缩放设计的像素值换算到当前显示缩放。"""
+    try:
+        return max(1, int(round(float(value) * ui_scale(widget))))
+    except (TypeError, ValueError):
+        return value
+
+
 DEFAULT_PADDING_X = 20
 DEFAULT_PADDING_Y = 15
 

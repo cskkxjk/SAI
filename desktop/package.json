@@ -1,0 +1,18 @@
+{
+  "name": "sai-desktop",
+  "version": "1.0.7",
+  "private": true,
+  "description": "SAI 离线语音输入 · Electron 桌面窗口",
+  "main": "main.js",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron .",
+    "postinstall": "install-electron",
+    "pack:win": "electron-packager . \"SAI Desktop\" --platform=win32 --arch=x64 --out=out --overwrite --asar --extra-resource=../assets --icon=../assets/icon.ico"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "electron": "^45.8.2"
+  }
+}

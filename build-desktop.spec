@@ -91,6 +91,7 @@ exe = EXE(
 coll = COLLECT(exe, a.binaries, a.datas, name="SAI", upx=False)
 destination = Path(coll.name)
 for name in ("config_client.py", "config_server.py", "config_gui.json",
+             "desktop_bridge.py",
              "hot.txt", "hot-server.txt", "hot-rule.txt", "readme.md", "LICENSE"):
     copy2(root / name, destination / name)
 for name in ("core", "LLM"):

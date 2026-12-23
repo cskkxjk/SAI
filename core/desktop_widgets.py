@@ -6,13 +6,14 @@ check boxes.
 """
 
 import queue
+import time
 import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import ttk
 
 from core.shortcut_keys import KeyCapture, join_chord, shortcut_label
 from core.ui.toast_constants import DEFAULT_FONT_FAMILY as FONT_FAMILY
-from core.ui.toast_constants import ui_font_size
+from core.ui.toast_constants import ui_font_size, ui_px, ui_scale
 
 try:  # Pillow ships with the tray stack; keep a vector fallback just in case.
     from PIL import Image, ImageDraw, ImageFilter, ImageTk
@@ -46,9 +47,43 @@ SWITCH_OFF_HOVER = "#C3C3C9"
 BACKGROUND = PAGE_BG
 SIDEBAR = SIDEBAR_BG
 
-
 def ui_font(size=9, weight="normal"):
     return (FONT_FAMILY, ui_font_size(size), weight)
+
+
+def autowrap(label, container, inset=0, minimum=60):
+    """让标签的换行宽度跟着容器宽度走（当前缩放与窗口大小都能适应）。"""
+    state = {"pending": False}
+
+    def apply(width):
+        width = max(minimum, width - inset)
+        if getattr(label, "_wrap_width", None) != width:
+            label._wrap_width = width
+            try:
+                label.configure(wraplength=width)
+            except tk.TclError:
+                pass
+
+    def retry():
+        state["pending"] = False
+        try:
+            apply(container.winfo_width())
+        except tk.TclError:
+            pass
+
+    def resize(event):
+        root = container.winfo_toplevel()
+        if getattr(root, "_live_resize", False):
+            if not state["pending"]:
+                state["pending"] = True
+                pending = getattr(root, "_deferred_wraps", None)
+                if pending is not None:
+                    pending.append(retry)
+            return
+        apply(event.width)
+
+    container.bind("<Configure>", resize, add="+")
+    return resize
 
 
 SHADOW_PAD = 3
@@ -121,13 +156,19 @@ def _rounded_surface(width, height, radius, fill, border=None, shadow=False,
             (center_x - radius_px, center_y - radius_px,
              center_x + radius_px, center_y + radius_px), fill=CARD_BG)
     if scale > 1:
-        image = image.resize((width, height), Image.LANCZOS)
+        # 大面积、无阴影的卡片用 BOX 平均，比 LANCZOS 快约一倍且看不出差异；
+        # 小按钮/开关仍保留质量更高的 LANCZOS。
+        resample = (Image.Resampling.BOX
+                    if not shadow and knob is None and width * height > 160000
+                    else Image.Resampling.LANCZOS)
+        image = image.resize((width, height), resample)
     return image
 
 
 def _surface_photo(canvas, width, height, radius, fill, border=None,
                    shadow=False, base=PAGE_BG, knob=None):
-    scale = 4 if width * height <= 160000 else 2
+    area = width * height
+    scale = 4 if area <= 160000 else 2
     key = (id(canvas.winfo_toplevel()), width, height, radius, fill, border,
            shadow, base, knob, scale)
     photo = _SURFACE_CACHE.get(key)
@@ -177,8 +218,11 @@ class ScrollPage(ttk.Frame):
         self.canvas.grid(row=0, column=0, sticky="nsew")
         self.scrollbar.grid(row=0, column=1, sticky="ns")
         self.body = ttk.Frame(self.canvas, style="Page.TFrame",
-                              padding=(20, 16, 20, 24))
+                              padding=(ui_px(20, self), ui_px(16, self),
+                                       ui_px(20, self), ui_px(24, self)))
         self.window = self.canvas.create_window(0, 0, anchor="nw", window=self.body)
+        self._pending_width = None
+        self._applied_width = None
         self.canvas.bind("<Configure>", self._resize)
         self.body.bind("<Configure>", self._region)
         # Bind on this toplevel, but only scroll events originating in this page.
@@ -186,8 +230,35 @@ class ScrollPage(ttk.Frame):
         self.bind("<Destroy>", self._destroy, add="+")
 
     def _resize(self, event):
-        self.canvas.itemconfigure(self.window, width=event.width)
+        self._pending_width = event.width
+        root = self.winfo_toplevel()
+        note_size = getattr(root, "_note_root_size", None)
+        if note_size is not None and root.winfo_width() > 1:
+            # 子控件先收到 Configure 时也把主窗口尺寸变化记下来，
+            # 否则这一帧已经按旧状态把整个页面重排完了。
+            note_size(root.winfo_width(), root.winfo_height())
+        if getattr(root, "_live_resize", False):
+            return
+        queue_layout = getattr(root, "_queue_page_layout", None)
+        if queue_layout is not None:
+            queue_layout(self)
+            return
+        self.apply_pending_size()
+
+    def apply_pending_size(self):
+        width = self._pending_width
+        if width is None or width == self._applied_width:
+            return
+        self._applied_width = width
+        self.canvas.itemconfigure(self.window, width=width)
         self._region()
+
+    def sync_to_viewport(self):
+        """按当前 canvas 的实际宽度重新排版（用于延迟缩放结束后的恢复）。"""
+        width = self.canvas.winfo_width()
+        if width > 1:
+            self._pending_width = width
+            self.apply_pending_size()
 
     def _region(self, _event=None):
         self.canvas.configure(scrollregion=self.canvas.bbox("all"))
@@ -227,39 +298,65 @@ class Card(tk.Frame):
                  background=PAGE_BG):
         super().__init__(parent, background=background, highlightthickness=0,
                          bd=0)
-        self._radius = radius
+        if isinstance(padding, (int, float)):
+            padding = (padding,) * 4
+        padding = tuple(ui_px(value, self) for value in padding)
+        self._radius = ui_px(radius, self)
+        self._inset = ui_px(self.INSET, self)
         self._background = background
         self._redraw_job = None
+        self._redraw_size = None
+        self._last_resize = 0.0
         self.canvas = tk.Canvas(self, background=background,
                                 highlightthickness=0, bd=0)
         self.canvas.place(x=0, y=0, relwidth=1, relheight=1)
         self.content = ttk.Frame(self, style="Card.TFrame", padding=padding)
         self.content.pack(fill="both", expand=True,
-                          padx=self.INSET, pady=self.INSET)
+                          padx=self._inset, pady=self._inset)
         # The canvas is created first, so it stays behind the packed content.
         if title:
             ttk.Label(self.content, text=title,
                       style="CardTitle.TLabel").pack(anchor="w")
         self.body = ttk.Frame(self.content, style="Card.TFrame")
         self.body.pack(fill="both", expand=True,
-                       pady=(10, 0) if title else (0, 0))
+                       pady=(ui_px(10, self), 0) if title else (0, 0))
         self.bind("<Configure>", self._redraw)
 
     def _redraw(self, event):
-        if self._redraw_job is not None:
-            try:
-                self.after_cancel(self._redraw_job)
-            except tk.TclError:
-                pass
-        self._redraw_job = self.after(
-            30, lambda: self._paint(event.width, event.height))
+        size = (max(1, event.width), max(1, event.height))
+        if size == self._redraw_size:
+            return
+        self._redraw_size = size
+        self._last_resize = time.monotonic()
+        # 拖动或缩放窗口时先用一个便宜的矩形占位；等尺寸停稳后再画
+        # 圆角卡片。之前每个 Configure 都调用 PIL 重画整张卡片（带高斯
+        # 模糊阴影），会导致拖动窗口只有几帧每秒。
+        try:
+            self.canvas.delete("surface")
+            self.canvas.create_rectangle(
+                0, 0, size[0], size[1], fill=CARD_BG, outline=BORDER,
+                tags="surface")
+        except tk.TclError:
+            pass
+        if self._redraw_job is None:
+            self._redraw_job = self.after(90, self._settle)
+
+    def _settle(self):
+        self._redraw_job = None
+        elapsed = time.monotonic() - self._last_resize
+        if elapsed < 0.09:
+            self._redraw_job = self.after(
+                max(10, int((0.09 - elapsed) * 1000)), self._settle)
+            return
+        if self._redraw_size is not None:
+            self._paint(*self._redraw_size)
 
     def _paint(self, width, height):
         self._redraw_job = None
         try:
             self.canvas.delete("surface")
             draw_surface(self.canvas, width, height, self._radius, CARD_BG,
-                         shadow=True, base=self._background, tags="surface")
+                         border=BORDER, base=self._background, tags="surface")
         except tk.TclError:
             pass
 
@@ -269,6 +366,9 @@ class Switch(tk.Canvas):
 
     def __init__(self, parent, variable, command=None, background=CARD_BG,
                  width=40, height=22):
+        scale = ui_scale(parent)
+        width = max(1, int(round(width * scale)))
+        height = max(1, int(round(height * scale)))
         super().__init__(parent, width=width, height=height,
                          background=background, highlightthickness=0, bd=0,
                          cursor="hand2", takefocus=True)
@@ -277,7 +377,7 @@ class Switch(tk.Canvas):
         self._hover = False
         self._focused = False
         self._trace = variable.trace_add("write", lambda *_: self._draw())
-        self.bind("<Configure>", lambda _e: self._draw())
+        self.bind("<Configure>", self._on_configure)
         self.bind("<Enter>", self._enter)
         self.bind("<Leave>", self._leave)
         self.bind("<Button-1>", self._toggle)
@@ -312,6 +412,7 @@ class Switch(tk.Canvas):
             height = max(1, self.winfo_height())
         except tk.TclError:
             return
+        self._drawn_size = (width, height)
         self.delete("all")
         on = bool(self.variable.get())
         if on:
@@ -331,21 +432,32 @@ class Switch(tk.Canvas):
             self._trace = None
 
 
+    def _on_configure(self, _event=None):
+        try:
+            size = (max(1, self.winfo_width()), max(1, self.winfo_height()))
+        except tk.TclError:
+            return
+        if size != getattr(self, "_drawn_size", None):
+            self._draw()
+
+
 class NavButton(tk.Canvas):
     """Sidebar navigation entry with a rounded selection pill."""
 
     def __init__(self, parent, text, command=None, height=40, radius=10,
                  background=SIDEBAR_BG, font=None):
-        super().__init__(parent, width=1, height=height, background=background,
+        super().__init__(parent, width=1, height=ui_px(height, parent),
+                         background=background,
                          highlightthickness=0, bd=0, cursor="hand2", takefocus=True)
         self.text = text
         self.command = command
-        self._radius = radius
+        self._radius = ui_px(radius, self)
+        self._padx = ui_px(16, self)
         self._font = font or ui_font(9, "bold")
         self._selected = False
         self._hover = False
         self._pressed = False
-        self.bind("<Configure>", lambda _e: self._draw())
+        self.bind("<Configure>", self._on_configure)
         self.bind("<Enter>", self._enter)
         self.bind("<Leave>", self._leave)
         self.bind("<ButtonPress-1>", self._press)
@@ -395,6 +507,7 @@ class NavButton(tk.Canvas):
             height = max(1, self.winfo_height())
         except tk.TclError:
             return
+        self._drawn_size = (width, height)
         self.delete("all")
         if self._selected and self._pressed:
             fill = SELECTED_ACTIVE
@@ -409,8 +522,16 @@ class NavButton(tk.Canvas):
         if fill:
             draw_surface(self, width, height, self._radius, fill,
                          base=self.cget("background"))
-        self.create_text(16, height / 2, text=self.text, anchor="w",
+        self.create_text(self._padx, height / 2, text=self.text, anchor="w",
                          fill=TEXT, font=self._font)
+
+    def _on_configure(self, _event=None):
+        try:
+            size = (max(1, self.winfo_width()), max(1, self.winfo_height()))
+        except tk.TclError:
+            return
+        if size != getattr(self, "_drawn_size", None):
+            self._draw()
 
 
 class PillButton(tk.Canvas):
@@ -443,6 +564,11 @@ class PillButton(tk.Canvas):
     def __init__(self, parent, text="", textvariable=None, command=None,
                  kind="secondary", width=None, height=34, radius=8,
                  background=CARD_BG, font=None, padx=18):
+        height = ui_px(height, parent)
+        radius = ui_px(radius, parent)
+        padx = ui_px(padx, parent)
+        if width is not None:
+            width = ui_px(width, parent)
         self._font = font or ui_font(9, "bold")
         self._font_object = tkfont.Font(font=self._font)
         self._kind = kind if kind in self.KINDS else "secondary"
@@ -464,7 +590,7 @@ class PillButton(tk.Canvas):
         self._trace = None
         if textvariable is not None:
             self._trace = textvariable.trace_add("write", self._text_changed)
-        self.bind("<Configure>", lambda _e: self._draw())
+        self.bind("<Configure>", self._on_configure)
         self.bind("<Enter>", self._enter)
         self.bind("<Leave>", self._leave)
         self.bind("<ButtonPress-1>", self._press)
@@ -567,6 +693,7 @@ class PillButton(tk.Canvas):
         if width <= 1:
             width = int(self.cget("width"))
             height = int(self.cget("height"))
+        self._drawn_size = (width, height)
         self.delete("all")
         colors = self.KINDS[self._kind]
         if self._state == "disabled":
@@ -589,6 +716,18 @@ class PillButton(tk.Canvas):
                      base=self.cget("background"))
         self.create_text(width / 2, height / 2, text=self._text, fill=text,
                          font=self._font)
+
+    def _on_configure(self, _event=None):
+        try:
+            width = max(1, self.winfo_width())
+            height = max(1, self.winfo_height())
+        except tk.TclError:
+            return
+        if width <= 1:
+            width = int(self.cget("width"))
+            height = int(self.cget("height"))
+        if (width, height) != getattr(self, "_drawn_size", None):
+            self._draw()
 
     def _destroy(self, event):
         if event.widget is self and self._trace:
@@ -620,7 +759,7 @@ class ShortcutCapture(ttk.Frame):
                                        kind="ghost", width=34, height=34,
                                        background=CARD_BG, font=ui_font(11),
                                        padx=4)
-        self.clear_button.pack(side="left", padx=(8, 0))
+        self.clear_button.pack(side="left", padx=(ui_px(8, self), 0))
         self.bind("<Destroy>", self._destroy, add="+")
         self.top = self.winfo_toplevel()
         self.focus_id = self.top.bind("<FocusOut>", self._focus_out, add="+")

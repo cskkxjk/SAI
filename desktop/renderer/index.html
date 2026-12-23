@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SAI 离线语音输入</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-name">SAI</span>
+        <button class="badge" id="update-badge" hidden>new</button>
+      </div>
+      <p class="brand-sub">离线语音输入</p>
+      <nav id="nav" aria-label="设置页">
+        <button class="nav-item active" data-page="home"><span>01</span>常规设置</button>
+        <button class="nav-item" data-page="api"><span>02</span>语音 API</button>
+        <button class="nav-item" data-page="hardware"><span>03</span>设备检测</button>
+        <button class="nav-item" data-page="hotwords"><span>04</span>热词与替换</button>
+      </nav>
+      <div class="side-foot">
+        <span id="app-version">v—</span>
+        <span>Electron</span>
+      </div>
+    </aside>
+
+    <div class="workspace">
+      <header class="page-header">
+        <h1 id="page-title">常规设置</h1>
+        <p id="page-subtitle">识别模型、录音与输出选项</p>
+      </header>
+
+      <main id="page-scroll">
+        <!-- ============================== 常规设置 ============================== -->
+        <section class="page" data-page="home">
+          <article class="card">
+            <h2>识别设置</h2>
+            <div class="form-grid">
+              <label for="model-type">识别模型</label>
+              <select id="model-type"></select>
+              <label for="qwen-quantization">Qwen 量化</label>
+              <select id="qwen-quantization">
+                <option value="q5_k">Q5_K</option>
+                <option value="q4_k">Q4_K</option>
+              </select>
+              <span class="hint row-span">Q5_K 适合独立显卡，Q4_K 适合集成显卡或低显存；仅 Qwen3-ASR 使用。</span>
+
+              <div class="field-label">模型状态</div>
+              <span id="model-status" class="value-text">—</span>
+              <div class="row-span">
+                <p id="model-advice" class="hint"></p>
+                <details id="missing-box" class="missing-box" hidden>
+                  <summary>查看缺少的文件</summary>
+                  <pre id="missing-list"></pre>
+                </details>
+              </div>
+            </div>
+            <div class="button-row">
+              <button id="download-model" class="btn primary">下载模型</button>
+              <button id="cancel-download" class="btn" disabled>取消下载</button>
+              <button id="refresh-model" class="btn">刷新状态</button>
+              <button id="repair-runtime" class="btn">修复运行库</button>
+            </div>
+            <div id="progress-box" class="progress-box" hidden>
+              <div class="progress-head"><span id="progress-label">准备中…</span><span id="progress-numbers"></span></div>
+              <progress id="task-progress" max="100" value="0"></progress>
+            </div>
+
+            <div class="form-grid top-gap">
+              <div class="field-label">推理运行库</div>
+              <span id="runtime-status" class="value-text">—</span>
+              <span class="hint row-span">GGUF 模型（Qwen3-ASR / Fun-ASR-Nano）需要 llama.cpp 运行库；缺失时可点“修复运行库”。</span>
+              <label for="onnx-provider">ONNX 推理设备</label>
+              <select id="onnx-provider">
+                <option value="AUTO">自动</option>
+                <option value="CPU">仅 CPU</option>
+              </select>
+              <label for="language">识别语言</label>
+              <select id="language">
+                <option value="auto">自动</option>
+                <option value="zh">中文</option>
+                <option value="en">英文</option>
+                <option value="ja">日文</option>
+                <option value="ko">韩文</option>
+                <option value="yue">粤语</option>
+              </select>
+              <label for="threshold">快捷键阈值（秒）</label>
+              <input id="threshold" type="number" min="0" step="0.05" value="0.3">
+              <label for="context">上下文提示词</label>
+              <textarea id="context" rows="3" placeholder="可留空。用于帮助模型理解专有名词和语境。"></textarea>
+            </div>
+          </article>
+
+          <article class="card">
+            <h2>录音设置</h2>
+            <div class="form-grid">
+              <label for="audio-device">录音设备</label>
+              <div class="inline-control">
+                <select id="audio-device"></select>
+                <button id="refresh-audio" class="btn small">刷新设备</button>
+              </div>
+              <div></div>
+              <div class="hint">同一物理麦克风的多个系统端点会按名称去重，并优先保留 Windows WASAPI 入口。</div>
+
+              <div class="field-label">保存录音与日记</div>
+              <label class="switch"><input id="save-audio" type="checkbox"><span></span></label>
+              <div></div>
+              <div class="hint">关闭后不保存录音和日记；历史文件不会被删除。</div>
+
+              <label for="audio-keep-days">录音保留天数</label>
+              <input id="audio-keep-days" type="number" min="0" step="1">
+              <div></div>
+              <div class="hint">0 表示永久保留；保存录音关闭时不清理历史。</div>
+
+              <div class="field-label">快速响应</div>
+              <label class="switch"><input id="keep-mic-open" type="checkbox"><span></span></label>
+              <div></div>
+              <div class="hint">保持麦克风打开以缩短录音启动时间，空闲时占用略高。</div>
+            </div>
+            <div class="button-row">
+              <button id="open-audio" class="btn">打开录音目录</button>
+              <button id="open-data" class="btn">打开数据目录</button>
+              <button id="change-data" class="btn">更改数据目录…</button>
+            </div>
+            <p class="path-line">数据目录：<code id="data-dir-text">—</code></p>
+          </article>
+
+          <article class="card">
+            <h2>快捷键与输出</h2>
+            <div class="shortcut-grid">
+              <div>
+                <div class="field-label">听写快捷键</div>
+                <p class="hint">按住说话，松开上屏</p>
+              </div>
+              <button id="shortcut-main" class="shortcut-button">加载中…</button>
+              <div>
+                <div class="field-label">粘贴输出快捷键（可选）</div>
+                <p class="hint">按这个键录音时，结果只通过剪贴板粘贴</p>
+              </div>
+              <button id="shortcut-paste" class="shortcut-button">未设置</button>
+            </div>
+            <div class="button-row">
+              <button id="clear-paste-shortcut" class="btn small">清除粘贴快捷键</button>
+              <span id="capture-hint" class="hint"></span>
+            </div>
+            <div class="form-grid top-gap">
+              <div class="field-label">启用 GGUF GPU 加速</div>
+              <label class="switch"><input id="llm-use-gpu" type="checkbox"><span></span></label>
+              <div></div>
+              <div class="hint">适用于 Qwen3-ASR / Fun-ASR-Nano 的 GGUF 模型；没有可用显卡时会自动回退 CPU。</div>
+
+              <div class="field-label">自动检查更新</div>
+              <label class="switch"><input id="auto-check-update" type="checkbox"><span></span></label>
+              <div></div>
+              <div class="hint">启动后静默检查 GitHub Release，不下载安装包。</div>
+
+              <div class="field-label">语音短语替换（测试中）</div>
+              <label class="switch"><input id="voice-phrase" type="checkbox"><span></span></label>
+              <div></div>
+              <div class="hint">在“热词与替换”页查看已录入的语音短语。</div>
+
+              <label for="close-behavior">关闭窗口时</label>
+              <select id="close-behavior">
+                <option value="ask">每次询问</option>
+                <option value="tray">最小化到托盘，继续运行</option>
+                <option value="exit">直接退出程序</option>
+              </select>
+            </div>
+            <div class="button-row">
+              <button id="check-update" class="btn">检查更新</button>
+              <span class="hint">当前版本 v<span id="current-version">—</span></span>
+            </div>
+          </article>
+        </section>
+
+        <!-- ============================== 语音 API ============================== -->
+        <section class="page" data-page="api" hidden>
+          <article class="card">
+            <h2>OpenAI 兼容语音 API</h2>
+            <p class="hint">把“识别模型”设为“OpenAI 兼容 API（远程转写，无需本地模型）”后，录音会发送至这里配置的服务。</p>
+            <div class="form-grid top-gap">
+              <label for="api-base-url">Base URL</label>
+              <input id="api-base-url" type="url" placeholder="https://api.openai.com/v1">
+              <label for="api-model">模型名</label>
+              <input id="api-model" type="text" placeholder="whisper-1">
+              <label for="api-key">API Key</label>
+              <input id="api-key" type="password" autocomplete="off" placeholder="sk-…">
+              <label for="api-timeout">超时（秒）</label>
+              <input id="api-timeout" type="number" min="1" step="1">
+              <div class="field-label">允许明文 HTTP</div>
+              <label class="switch"><input id="api-allow-http" type="checkbox"><span></span></label>
+              <div></div>
+              <div class="hint">仅在本机/受信任局域网服务时开启，避免在公网明文传输录音和密钥。</div>
+            </div>
+            <div class="button-row">
+              <button id="test-api" class="btn primary">测试连接</button>
+              <span id="api-test-result" class="hint"></span>
+            </div>
+          </article>
+        </section>
+
+        <!-- ============================== 设备检测 ============================== -->
+        <section class="page" data-page="hardware" hidden>
+          <article class="card">
+            <h2>本机硬件</h2>
+            <pre id="hardware-text" class="hardware-text">点击“重新检测”查看 CPU、内存和显卡。</pre>
+            <div class="button-row">
+              <button id="detect-hardware" class="btn">重新检测</button>
+              <button id="apply-hardware" class="btn primary" disabled>应用建议到配置</button>
+              <span id="hardware-hint" class="hint"></span>
+            </div>
+          </article>
+        </section>
+
+        <!-- ============================== 热词与替换 ============================== -->
+        <section class="page" data-page="hotwords" hidden>
+          <article class="card">
+            <div class="tab-row" role="tablist">
+              <button class="tab active" data-hot-tab="simple">文字替换</button>
+              <button class="tab" data-hot-tab="hot">热词与别名（高级）</button>
+              <button class="tab" data-hot-tab="rule">正则规则（高级）</button>
+              <button class="tab" data-hot-tab="voice">语音短语（测试中）</button>
+            </div>
+            <div class="hot-panel" data-hot-panel="simple">
+              <p class="hint">普通“原文 = 替换文本”规则：选中一行后可修改或删除；含正则元字符的规则请到“正则规则（高级）”。</p>
+              <div class="rule-table-wrap">
+                <table class="rule-table">
+                  <thead><tr><th>识别成了什么</th><th>替换成什么</th></tr></thead>
+                  <tbody id="rule-table-body"></tbody>
+                </table>
+                <div id="rule-table-empty" class="voice-empty" hidden>还没有普通替换条目。</div>
+              </div>
+              <div class="rule-editor">
+                <label>识别成了什么 <input id="rule-source" type="text"></label>
+                <label>替换成什么 <input id="rule-target" type="text"></label>
+              </div>
+              <div class="button-row">
+                <button id="rule-add" class="btn">添加</button>
+                <button id="rule-change" class="btn" disabled>修改选中项</button>
+                <button id="rule-delete" class="btn" disabled>删除选中项</button>
+                <span id="rule-selection" class="hint"></span>
+              </div>
+            </div>
+            <div class="hot-panel" data-hot-panel="hot">
+              <p class="hint">高级编辑：每行一个统一中英文热词；别名与黑名单写法见文件内注释。保存后客户端会自动热加载。</p>
+              <textarea id="hot-text" class="hot-text" spellcheck="false"></textarea>
+            </div>
+            <div class="hot-panel" data-hot-panel="rule" hidden>
+              <p class="hint">高级编辑：每行一条正则“查找内容 = 替换内容”；以 # 开头的行是注释。普通文字替换建议使用“文字替换”表格。</p>
+              <textarea id="rule-text" class="hot-text" spellcheck="false"></textarea>
+            </div>
+            <div class="hot-panel" data-hot-panel="voice" hidden>
+              <p class="hint">说出的短语会在识别完成后整体替换为标注文字（音频层匹配，优先级高于热词与规则）；最多 50 条，每条 0.5~4 秒。</p>
+              <div class="voice-toolbar">
+                <button id="voice-record" class="btn primary">开始录制</button>
+                <button id="voice-play" class="btn" disabled>播放选中</button>
+                <button id="voice-delete" class="btn" disabled>删除选中</button>
+                <span id="voice-count" class="hint"></span>
+              </div>
+              <div id="voice-list" class="voice-list"></div>
+              <div class="voice-capture-box">
+                <div class="inline-control">
+                  <label for="voice-text">短语文字</label>
+                  <input id="voice-text" type="text" placeholder="填写这段语音对应的文字">
+                  <button id="voice-pending-play" class="btn" disabled>试听</button>
+                  <button id="voice-pending-save" class="btn primary" disabled>保存</button>
+                  <button id="voice-pending-discard" class="btn" disabled>放弃</button>
+                </div>
+                <p id="voice-capture-status" class="hint">点「开始录制」后，录音键用于录制语音短语。</p>
+                <p id="voice-device-text" class="hint"></p>
+              </div>
+              <div class="button-row">
+                <button id="reload-voice" class="btn small">刷新列表</button>
+              </div>
+            </div>
+            <div class="button-row" id="hotword-buttons">
+              <button id="reload-hotword" class="btn">重新加载</button>
+              <button id="save-hotword" class="btn primary">保存当前页</button>
+              <span id="hotword-status" class="hint"></span>
+            </div>
+            <div class="hotword-preview">
+              <div class="form-grid">
+                <label for="hotword-sample">测试原文</label>
+                <div class="inline-control">
+                  <input id="hotword-sample" type="text" placeholder="输入一句话测试热词和规则替换">
+                  <button id="test-hotword" class="btn">测试替换</button>
+                  <button id="voice-test" class="btn">语音测试</button>
+                </div>
+                <label for="hotword-result">替换结果</label>
+                <input id="hotword-result" type="text" readonly>
+              </div>
+              <p id="voice-test-status" class="hint"></p>
+            </div>
+          </article>
+        </section>
+      </main>
+
+      <footer class="action-bar">
+        <div class="status-line">
+          <span id="status-dot" class="status-dot"></span>
+          <span id="status-text" class="status-text">未启动</span>
+        </div>
+        <div class="action-buttons">
+          <button id="stop-button" class="btn danger" disabled>停止</button>
+          <button id="save-button" class="btn">保存设置</button>
+          <button id="start-button" class="btn primary">保存并启动</button>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <dialog id="modal" class="modal">
+    <form method="dialog" class="modal-card">
+      <h3 id="modal-title"></h3>
+      <div id="modal-body" class="modal-body"></div>
+      <div id="modal-actions" class="modal-actions"></div>
+    </form>
+  </dialog>
+
+  <dialog id="update-modal" class="modal update-modal">
+    <form method="dialog" class="modal-card">
+      <h3 id="update-title">发现新版本</h3>
+      <p id="update-meta" class="hint"></p>
+      <div id="update-notes" class="update-notes"></div>
+      <p id="update-status" class="hint"></p>
+      <div id="update-progress-box" class="progress-box" hidden>
+        <div class="progress-head">
+          <span id="update-progress-label"></span>
+          <span id="update-progress-numbers"></span>
+        </div>
+        <progress id="update-progress" max="100" value="0"></progress>
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="update-later" class="btn">稍后</button>
+        <button type="button" id="update-skip" class="btn">跳过此版本</button>
+        <button type="button" id="update-page" class="btn">打开发布页</button>
+        <button type="button" id="update-cancel" class="btn danger" disabled>取消下载</button>
+        <button type="button" id="update-download" class="btn primary">下载安装包</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="renderer.js"></script>
+</body>
+</html>

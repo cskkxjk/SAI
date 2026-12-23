@@ -4,7 +4,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox, ttk
 from core.desktop_widgets import (BORDER, CARD_BG, DIVIDER, PRIMARY, Card,
-                                  PillButton, TEXT, ui_font)
+                                  PillButton, TEXT, autowrap, ui_font, ui_px)
 from core.desktop_voice_phrases import VoicePhrasePanel, recording_shortcut
 from core.client.voice_phrase.matcher import (
     DEFAULT_THRESHOLD,
@@ -36,7 +36,9 @@ class HotwordEditor(ttk.Frame):
         for name, title in zip(self.names, ("热词与别名（高级）", "正则规则（高级）")):
             content = self._read(name)
             self.originals[name] = content
-            frame = ttk.Frame(self.tabs, padding=(10, 10, 10, 6), style="Card.TFrame")
+            frame = ttk.Frame(self.tabs, style="Card.TFrame",
+                              padding=(ui_px(10, self), ui_px(10, self),
+                                       ui_px(10, self), ui_px(6, self)))
             self.tabs.add(frame, text=title)
             frame.rowconfigure(0, weight=1)
             frame.columnconfigure(0, weight=1)
@@ -44,7 +46,8 @@ class HotwordEditor(ttk.Frame):
                              relief="flat", highlightthickness=1,
                              highlightbackground=BORDER, highlightcolor=PRIMARY,
                              borderwidth=0, background=CARD_BG, foreground=TEXT,
-                             padx=8, pady=8, insertbackground=TEXT, font=ui_font(9))
+                             padx=ui_px(8, self), pady=ui_px(8, self),
+                             insertbackground=TEXT, font=ui_font(9))
             vertical = ttk.Scrollbar(frame, orient="vertical",
                                      style="Card.Slim.Vertical.TScrollbar",
                                      command=editor.yview)
@@ -70,41 +73,48 @@ class HotwordEditor(ttk.Frame):
         self.tabs.pack(fill="both", expand=True)
 
         actions = ttk.Frame(body, style="Card.TFrame")
-        actions.pack(fill="x", pady=(12, 0))
+        actions.pack(fill="x", pady=(ui_px(12, self), 0))
         ttk.Label(actions, textvariable=self.status,
                   style="Hint.TLabel").pack(side="left")
         PillButton(actions, "重新加载", command=self._reload,
                    background=CARD_BG).pack(side="right")
         PillButton(actions, "保存当前页", command=self._save_current, kind="primary",
-                   background=CARD_BG).pack(side="right", padx=(0, 8))
+                   background=CARD_BG).pack(side="right",
+                                             padx=(0, ui_px(8, self)))
 
-        tk.Frame(body, background=DIVIDER, height=1).pack(fill="x", pady=(14, 12))
+        tk.Frame(body, background=DIVIDER, height=1).pack(
+            fill="x", pady=(ui_px(14, self), ui_px(12, self)))
         preview = ttk.Frame(body, style="Card.TFrame")
         preview.pack(fill="x")
         preview.columnconfigure(1, weight=1)
         ttk.Label(preview, text="测试原文", style="Field.TLabel").grid(
-            row=0, column=0, sticky="w", padx=(0, 12), pady=(0, 7))
+            row=0, column=0, sticky="w", padx=(0, ui_px(12, self)),
+            pady=(0, ui_px(7, self)))
         self.sample = tk.StringVar()
         ttk.Entry(preview, textvariable=self.sample).grid(
-            row=0, column=1, sticky="ew", pady=(0, 7))
+            row=0, column=1, sticky="ew", pady=(0, ui_px(7, self)))
         PillButton(preview, "测试替换", command=self._preview,
-                   background=CARD_BG).grid(row=0, column=2, padx=(10, 0))
+                   background=CARD_BG).grid(
+                       row=0, column=2, padx=(ui_px(10, self), 0))
         self.voice_test_button = PillButton(preview, "语音测试",
                                             command=self._toggle_voice_test,
                                             background=CARD_BG)
-        self.voice_test_button.grid(row=0, column=3, padx=(8, 0))
+        self.voice_test_button.grid(row=0, column=3, padx=(ui_px(8, self), 0))
         ttk.Label(preview, text="替换结果", style="Field.TLabel").grid(
-            row=1, column=0, sticky="w", padx=(0, 12))
+            row=1, column=0, sticky="w", padx=(0, ui_px(12, self)))
         self.result = tk.StringVar()
         ttk.Entry(preview, textvariable=self.result, state="readonly").grid(
             row=1, column=1, columnspan=3, sticky="ew")
         self.voice_test_status = tk.StringVar()
-        ttk.Label(preview, textvariable=self.voice_test_status, style="Hint.TLabel",
-                  justify="left").grid(row=2, column=0, columnspan=4, sticky="w",
-                                       pady=(7, 0))
+        self.voice_test_label = ttk.Label(
+            preview, textvariable=self.voice_test_status, style="Hint.TLabel",
+            justify="left")
+        self.voice_test_label.grid(row=2, column=0, columnspan=4, sticky="w",
+                                   pady=(ui_px(7, self), 0))
+        autowrap(self.voice_test_label, preview)
 
     def _build_simple(self):
-        frame = ttk.Frame(self.tabs, padding=10, style="Card.TFrame")
+        frame = ttk.Frame(self.tabs, padding=ui_px(10, self), style="Card.TFrame")
         self.tabs.add(frame, text="文字替换")
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(0, weight=1)
@@ -122,23 +132,27 @@ class HotwordEditor(ttk.Frame):
         self.table.configure(yscrollcommand=scrollbar.set)
         self.table.bind("<<TreeviewSelect>>", self._select_rule)
         form = ttk.Frame(frame, style="Card.TFrame")
-        form.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(12, 0))
+        form.grid(row=1, column=0, columnspan=2, sticky="ew",
+                  pady=(ui_px(12, self), 0))
         form.columnconfigure(1, weight=1)
         self.source = tk.StringVar()
         self.target = tk.StringVar()
         for row, (label, variable) in enumerate((
                 ("识别成了什么", self.source), ("替换成什么", self.target))):
             ttk.Label(form, text=label, style="Field.TLabel").grid(
-                row=row, column=0, sticky="w", padx=(0, 12), pady=4)
+                row=row, column=0, sticky="w", padx=(0, ui_px(12, self)),
+                pady=ui_px(4, self))
             ttk.Entry(form, textvariable=variable).grid(row=row, column=1,
-                                                        sticky="ew", pady=4)
+                                                        sticky="ew",
+                                                        pady=ui_px(4, self))
         buttons = ttk.Frame(form, style="Card.TFrame")
-        buttons.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        buttons.grid(row=2, column=0, columnspan=2, sticky="ew",
+                     pady=(ui_px(8, self), 0))
         PillButton(buttons, "添加", command=self._add_rule,
                    background=CARD_BG).pack(side="left")
         self.change_button = PillButton(buttons, "修改选中项", command=self._change_rule,
                                         background=CARD_BG)
-        self.change_button.pack(side="left", padx=8)
+        self.change_button.pack(side="left", padx=ui_px(8, self))
         self.delete_button = PillButton(buttons, "删除选中项", command=self._delete_rule,
                                         background=CARD_BG)
         self.delete_button.pack(side="left")

@@ -14,7 +14,7 @@ from .dialogs import (
     DialogResult,
     wait_window,
 )
-from .toast_constants import DEFAULT_FONT_FAMILY, ui_font_size
+from .toast_constants import DEFAULT_FONT_FAMILY, ui_font_size, ui_px
 from . import logger
 
 
@@ -72,7 +72,10 @@ class HotwordDialog:
         )
 
         # 创建容器
-        main_frame = ttk.Frame(dialog, padding=(20, 15, 20, 20))
+        main_frame = ttk.Frame(dialog, padding=(ui_px(20, dialog),
+                                                ui_px(15, dialog),
+                                                ui_px(20, dialog),
+                                                ui_px(20, dialog)))
         main_frame.pack(fill="both", expand=True)
 
         # 字体设置
@@ -85,7 +88,7 @@ class HotwordDialog:
             text="请输入要添加的热词（每行一个）：",
             font=(DEFAULT_FONT_FAMILY, ui_font_size(9)),
             foreground="#666666"
-        ).pack(anchor="w", pady=(0, 10))
+        ).pack(anchor="w", pady=(0, ui_px(10, dialog)))
 
         # 热词输入框 (使用 Text 方便输入多个)
         text_widget = tk.Text(
@@ -95,10 +98,10 @@ class HotwordDialog:
             wrap="word",
             borderwidth=1,
             relief="solid",
-            padx=5,
-            pady=5
+            padx=ui_px(5, dialog),
+            pady=ui_px(5, dialog)
         )
-        text_widget.pack(fill="x", pady=(0, 15))
+        text_widget.pack(fill="x", pady=(0, ui_px(15, dialog)))
         
         if default_text:
             text_widget.insert("1.0", default_text)
@@ -131,7 +134,7 @@ class HotwordDialog:
 
         # 按钮容器
         button_frame = ttk.Frame(main_frame)
-        button_frame.pack(pady=(10, 0))
+        button_frame.pack(pady=(ui_px(10, dialog), 0))
 
         # 确定按钮
         confirm_btn = tk.Button(
@@ -144,10 +147,10 @@ class HotwordDialog:
             activebackground="#45a049",
             relief="flat",
             cursor="hand2",
-            padx=15,
-            pady=5
+            padx=ui_px(15, dialog),
+            pady=ui_px(5, dialog)
         )
-        confirm_btn.pack(side="left", padx=5, ipady=0)
+        confirm_btn.pack(side="left", padx=ui_px(5, dialog), ipady=0)
 
         # 取消按钮
         cancel_btn = tk.Button(
@@ -160,14 +163,14 @@ class HotwordDialog:
             activebackground="#da190b",
             relief="flat",
             cursor="hand2",
-            padx=15,
-            pady=5
+            padx=ui_px(15, dialog),
+            pady=ui_px(5, dialog)
         )
-        cancel_btn.pack(side="left", padx=5, ipady=0)
+        cancel_btn.pack(side="left", padx=ui_px(5, dialog), ipady=0)
 
         # 居中并显示
         dialog.update_idletasks()
-        _center_window(dialog, width, dialog.winfo_reqheight())
+        _center_window(dialog, ui_px(width, dialog), dialog.winfo_reqheight())
         dialog.deiconify()
         dialog.lift()
         text_widget.focus_set()
@@ -182,8 +185,12 @@ def _center_window(window: tk.Toplevel, width: int, height: int) -> None:
     """居中显示窗口"""
     screen_width = window.winfo_screenwidth()
     screen_height = window.winfo_screenheight()
+    width = min(width, max(240, screen_width - 20))
+    height = min(height, max(160, screen_height - 40))
     x = (screen_width - width) // 2
     y = (screen_height - height) // 2
+    x = min(max(0, x), max(0, screen_width - width))
+    y = min(max(0, y), max(0, screen_height - height))
     window.geometry(f"{width}x{height}+{x}+{y}")
 
 

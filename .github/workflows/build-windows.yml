@@ -70,6 +70,30 @@ jobs:
         continue-on-error: true
         run: uv run --locked --group build python -m PyInstaller --noconfirm --distpath build/installer-stage build-client.spec
 
+      - name: 准备 Node.js（Electron 桌面窗口）
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: 打包 Electron 桌面窗口并放入发布目录
+        shell: pwsh
+        run: |
+          Push-Location desktop
+          try {
+            npm ci
+            if ($LASTEXITCODE -ne 0) { throw "npm ci 失败" }
+            npm run pack:win
+            if ($LASTEXITCODE -ne 0) { throw "Electron 打包失败" }
+          } finally {
+            Pop-Location
+          }
+          $destination = "build\installer-stage\SAI\gui"
+          if (Test-Path $destination) { Remove-Item -Recurse -Force $destination }
+          Copy-Item -Recurse -Force "desktop\out\SAI Desktop-win32-x64" $destination
+          if (-not (Test-Path "$destination\SAI Desktop.exe")) { throw "未找到 Electron 入口" }
+
       - name: 生成便携 zip（sai-desktop-win-x64.zip / sai-client-win-x64.zip）
         shell: pwsh
         run: |

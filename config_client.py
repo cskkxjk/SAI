@@ -1,9 +1,10 @@
 import json
+import os
 from pathlib import Path
 from core.runtime_paths import DATA_DIR
 
 # 版本信息
-__version__ = '1.0.6'
+__version__ = '1.0.7'
 
 # 项目根目录
 BASE_DIR = str(DATA_DIR)
@@ -32,7 +33,8 @@ DEFAULT_SHORTCUTS = [
 # 客户端配置
 class ClientConfig:
     addr = '127.0.0.1'          # Server 地址
-    port = '6016'               # Server 端口
+    # 图形启动器选好端口后通过这个环境变量传下来；没设就用默认端口
+    port = os.environ.get('SAI_SERVER_PORT') or '6016'
 
     # 快捷键配置列表
     shortcuts = _gui_value('shortcuts', DEFAULT_SHORTCUTS)

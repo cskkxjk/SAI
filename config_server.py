@@ -5,7 +5,7 @@ from pathlib import Path
 from core.runtime_paths import APP_DIR, DATA_DIR
 
 # 版本信息
-__version__ = '1.0.6'
+__version__ = '1.0.7'
 
 # 项目根目录
 BASE_DIR = str(DATA_DIR)
@@ -40,7 +40,8 @@ def _resolve_onnx_provider():
 # 服务端配置
 class ServerConfig:
     addr = '0.0.0.0'
-    port = '6016'
+    # 图形启动器选好端口后通过这个环境变量传下来；没设就用默认端口
+    port = os.environ.get('SAI_SERVER_PORT') or '6016'
 
     # 语音模型选择：'qwen_asr', 'fun_asr_nano', 'sensevoice', 'paraformer'
     model_type = _gui_value('model_type', 'qwen_asr')

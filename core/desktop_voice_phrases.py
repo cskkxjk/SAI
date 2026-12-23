@@ -18,7 +18,7 @@ from tkinter import messagebox, ttk
 
 import numpy as np
 
-from core.desktop_widgets import CARD_BG, PillButton
+from core.desktop_widgets import CARD_BG, PillButton, autowrap, ui_px
 from core.runtime_paths import DATA_DIR
 from core.shortcut_keys import (canonical_key, combo_active,
                                 darwin_suppress_intercept, matching_names,
@@ -768,7 +768,9 @@ class VoicePhrasePanel(ttk.Frame):
 
     def __init__(self, parent, capture=None, store=None, ready=None,
                  loading=None, on_recording=None, on_mode_change=None):
-        super().__init__(parent, padding=(10, 10, 10, 6), style="Card.TFrame")
+        super().__init__(parent, style="Card.TFrame",
+                         padding=(ui_px(10, parent), ui_px(10, parent),
+                                  ui_px(10, parent), ui_px(6, parent)))
         self.store = store if store is not None else VoicePhraseStore()
         self.device, self._device_warning = self._resolve_device()
         self._ready = ready or (lambda: True)
@@ -805,14 +807,15 @@ class VoicePhrasePanel(ttk.Frame):
         self.table.configure(yscrollcommand=scrollbar.set)
 
         actions = ttk.Frame(self, style="Card.TFrame")
-        actions.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(12, 0))
+        actions.grid(row=1, column=0, columnspan=2, sticky="ew",
+                     pady=(ui_px(12, self), 0))
         self.record_button = PillButton(actions, "开始录制", command=self.toggle_capture,
                                         kind="primary", background=CARD_BG)
         self.record_button.pack(side="left")
         self.play_button = PillButton(actions, "播放选中", command=self._play,
                                       background=CARD_BG)
         self.play_button.configure(state="disabled")
-        self.play_button.pack(side="left", padx=8)
+        self.play_button.pack(side="left", padx=ui_px(8, self))
         self.delete_button = PillButton(actions, "删除选中", command=self._delete,
                                         background=CARD_BG)
         self.delete_button.configure(state="disabled")
@@ -822,15 +825,16 @@ class VoicePhrasePanel(ttk.Frame):
 
         self.capture_frame = ttk.Frame(self, style="Card.TFrame")
         self.capture_frame.grid(row=2, column=0, columnspan=2, sticky="ew",
-                                pady=(10, 0))
+                                pady=(ui_px(10, self), 0))
         self.capture_frame.columnconfigure(1, weight=1)
         ttk.Label(self.capture_frame, text="短语文字", style="Field.TLabel").grid(
-            row=0, column=0, sticky="w", padx=(0, 10))
+            row=0, column=0, sticky="w", padx=(0, ui_px(10, self)))
         self.capture_entry = ttk.Entry(self.capture_frame, textvariable=self.capture_text)
         self.capture_entry.grid(row=0, column=1, sticky="ew")
         self.capture_entry.bind("<Return>", lambda _event: self._save_pending())
         capture_actions = ttk.Frame(self.capture_frame, style="Card.TFrame")
-        capture_actions.grid(row=0, column=2, sticky="e", padx=(10, 0))
+        capture_actions.grid(row=0, column=2, sticky="e",
+                             padx=(ui_px(10, self), 0))
         self.play_pending_button = PillButton(capture_actions, "试听", command=self._play_pending,
                                               background=CARD_BG)
         self.play_pending_button.configure(state="disabled")
@@ -838,22 +842,28 @@ class VoicePhrasePanel(ttk.Frame):
         self.save_button = PillButton(capture_actions, "保存", command=self._save_pending,
                                       kind="primary", background=CARD_BG)
         self.save_button.configure(state="disabled")
-        self.save_button.pack(side="left", padx=8)
+        self.save_button.pack(side="left", padx=ui_px(8, self))
         self.discard_button = PillButton(capture_actions, "放弃", command=self.discard_pending,
                                          background=CARD_BG)
         self.discard_button.configure(state="disabled")
         self.discard_button.pack(side="left")
         ttk.Label(self.capture_frame, textvariable=self.capture_status,
                   style="Hint.TLabel").grid(row=1, column=0, columnspan=3,
-                                            sticky="w", pady=(6, 0))
+                                            sticky="w",
+                                            pady=(ui_px(6, self), 0))
 
         hint = ("说出的短语会在识别完成后整体替换为标注文字（音频层匹配，优先级高于热词与规则）；"
                 f"最多 {MAX_PHRASES} 条，每条 {MIN_SECONDS:.1f}~{MAX_SECONDS:.0f} 秒。")
-        ttk.Label(self, text=hint, style="Hint.TLabel", wraplength=560).grid(
-            row=3, column=0, columnspan=2, sticky="w", pady=(8, 0))
-        ttk.Label(self, textvariable=self.device_text, style="Hint.TLabel",
-                  wraplength=560).grid(row=4, column=0, columnspan=2,
-                                       sticky="w", pady=(4, 0))
+        hint_label = ttk.Label(self, text=hint, style="Hint.TLabel",
+                               justify="left")
+        hint_label.grid(row=3, column=0, columnspan=2, sticky="w",
+                        pady=(ui_px(8, self), 0))
+        autowrap(hint_label, self)
+        device_label = ttk.Label(self, textvariable=self.device_text,
+                                 style="Hint.TLabel", justify="left")
+        device_label.grid(row=4, column=0, columnspan=2, sticky="w",
+                          pady=(ui_px(4, self), 0))
+        autowrap(device_label, self)
 
         self.table.bind("<<TreeviewSelect>>", self._select)
         self.bind("<Destroy>", self._on_destroy, add="+")

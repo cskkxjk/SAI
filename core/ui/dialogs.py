@@ -10,7 +10,7 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Optional, Callable
 
-from .toast_constants import DEFAULT_FONT_FAMILY, ui_font_size
+from .toast_constants import DEFAULT_FONT_FAMILY, ui_font_size, ui_px
 from . import logger
 
 # DPI 感知设置（与 toast_base.py 保持一致）
@@ -52,7 +52,9 @@ def create_modal_dialog(
     if withdraw:
         dialog.withdraw()
 
-    # 设置窗口大小
+    # 设置窗口大小（随显示缩放放大，但不能超出屏幕）
+    width = min(ui_px(width, dialog), max(240, dialog.winfo_screenwidth() - 40))
+    height = min(ui_px(height, dialog), max(160, dialog.winfo_screenheight() - 80))
     dialog.geometry(f"{width}x{height}")
     dialog.resizable(resizable, resizable)
 
@@ -109,10 +111,12 @@ def create_label_button_frame(
         按钮容器 Frame
     """
     frame = ttk.Frame(parent)
-    frame.pack(pady=10)
+    frame.pack(pady=ui_px(10, frame))
 
-    ttk.Button(frame, text=confirm_text, command=on_confirm, width=10).pack(side="left", padx=5)
-    ttk.Button(frame, text=cancel_text, command=on_cancel, width=10).pack(side="left", padx=5)
+    ttk.Button(frame, text=confirm_text, command=on_confirm, width=10).pack(
+        side="left", padx=ui_px(5, frame))
+    ttk.Button(frame, text=cancel_text, command=on_cancel, width=10).pack(
+        side="left", padx=ui_px(5, frame))
 
     return frame
 
@@ -166,10 +170,13 @@ def pack_scrolled_text(
     """
     # 添加标签（如果提供）
     if label_text and parent:
-        ttk.Label(parent, text=label_text).pack(anchor="w", padx=padx, pady=(pady_top, 0))
+        ttk.Label(parent, text=label_text).pack(
+            anchor="w", padx=ui_px(padx, parent), pady=(ui_px(pady_top, parent), 0))
 
     # 布局文本框和滚动条
-    text_widget.pack(fill="both", expand=True, padx=padx, pady=(0 if label_text else pady_top, pady_bottom))
+    text_widget.pack(fill="both", expand=True, padx=ui_px(padx, text_widget),
+                     pady=(0 if label_text else ui_px(pady_top, text_widget),
+                           ui_px(pady_bottom, text_widget)))
     scrollbar.pack(side="right", fill="y")
 
 

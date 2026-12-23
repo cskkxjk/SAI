@@ -14,10 +14,10 @@
 > 上游项目由 [Haujet Zhao](https://github.com/HaujetZhao) 开发，离线识别、热词系统、LLM 角色等
 > 核心能力均来自上游（原项目图标、名称与版权归上游所有）。本分支在其基础上重做了桌面体验：
 >
-> - 轻量推理后端：Fun-ASR、Qwen3-ASR 走 llama.cpp GGUF，Paraformer、SenseVoice 走 ONNX，零 PyTorch 依赖
->   （安装包约 67 MB）；运行库在 Windows 自动下载校验修复、macOS 随包内置
-> - 全新的图形启动器：识别设置、录音、快捷键、模型文件、热词与替换、语音 API、设备检测
->   集中在同一窗口，美术风格参考 [clash-verge-rev](https://github.com/clash-verge-rev/clash-verge-rev)
+> - 轻量推理后端：Fun-ASR、Qwen3-ASR 走 llama.cpp GGUF，Paraformer、SenseVoice 走 ONNX，零 PyTorch 依赖；
+>   运行库在 Windows 自动下载校验修复、macOS 随包内置
+> - Electron 桌面窗口（`desktop/`）：识别设置、录音、快捷键、模型文件、热词与替换、语音 API、设备检测
+>   集中在同一窗口；布局交给 Chromium 的 CSS 引擎，不再依赖 Tk 的逐控件 geometry 重排
 > - 一键安装包：开始菜单/桌面快捷方式、卸载入口，安装目录与用户数据分离；macOS 提供 .dmg/.zip
 > - 快捷键可自由修改（键盘组合键、鼠标侧键），不再局限于 CapsLock
 > - 内置模型下载与校验、硬件检测与建议配置、远端 OpenAI 兼容 API 转写
@@ -181,6 +181,34 @@ Vulkan 或系统内存不足时先试 SenseVoice CPU。NVIDIA 预加速默认不
 不要复制旧版 `core`、`internal` 或 DLL。安装版和便携版不要同时运行。
 安装包未配置代码签名，发布者身份提示不能作为已签名发行版看待。
 
+#### Electron 桌面窗口（新）
+
+Windows 版的桌面配置窗口现在由 `desktop/` 下的 Electron 应用提供：Chromium 负责布局、绘制和
+窗口拖动，Python 后端通过无界面 JSON-lines 桥接进程（`sai.py --bridge`）提供配置、模型、硬件与
+热词能力。macOS 构建目前仍使用原来的 Tk 窗口。`gui_launcher.py` 仍保留，可用
+`python gui_launcher.py` 打开旧版窗口作为回退。
+
+源码运行（需要 Python 3.14 依赖已安装、Node.js 24 与 npm）：
+
+```powershell
+cd desktop
+npm install
+npm start
+```
+
+Electron 二进制较大。如果 GitHub 下载慢，可在 `npm install` 前设置
+`$env:ELECTRON_MIRROR = 'https://npmmirror.com/mirrors/electron/'`。`npm install` 会执行
+`install-electron` 下载对应平台二进制；打包 Windows 目录使用 `npm run pack:win`，产物在
+`desktop/out/SAI Desktop-win32-x64`。
+
+打包安装版时，先按下面步骤生成 Python 的 `build/installer-stage/SAI`，再把
+`desktop/out/SAI Desktop-win32-x64` 整个复制为 `build/installer-stage/SAI/gui`；安装器快捷方式
+指向 `gui\SAI Desktop.exe`，`SAI.exe` 继续作为 Python 后端和 `--self-test` 入口。
+
+Electron 窗口已覆盖常规设置、语音 API、设备检测、热词表格增删改与测试原文预览、热词文件
+高级编辑、语音短语录制/试听/删除与语音测试、模型下载/校验/运行库修复、应用内更新检查/下载/
+安装/跳过版本、托盘和启动/停止流程。旧版窗口可继续用 `python gui_launcher.py` 打开作为回退。
+
 下面是从用户 fork 构建 Windows 统一版 EXE 的完整流程。构建完成后，日常使用只需要双击一个
 `SAI.exe`，不需要分别启动服务端和客户端。
 
@@ -199,6 +227,7 @@ Git 仓库只提供源码、构建配置和说明，不包含 EXE、模型、lla
 - Git
 - Python 3.14 x64（普通版，不使用自由线程实验构建），保留 Tcl/Tk
 - uv，用于按 `uv.lock` 安装构建环境
+- Node.js 24 与 npm，用于打包 Electron 桌面窗口（`desktop/`）
 - Inno Setup 6.7.3 或兼容的 6.x 版本，用于编译安装向导；仅构建便携版时不需要
 - Microsoft Visual C++ Redistributable 2015-2022 x64
 - 可选：FFmpeg。只有使用文件转录功能时才需要，并且 `ffmpeg.exe` 必须在 PATH 中

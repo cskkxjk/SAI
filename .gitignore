@@ -198,3 +198,8 @@ release
 *.exe
 
 models/**/*.cfg
+
+# Electron 依赖与本地构建产物
+desktop/node_modules/
+desktop/dist/
+desktop/out/
