@@ -316,7 +316,6 @@ excludes = [
 
 ### 项目相关
 - [SAI README](../readme.md)
-- [开发指南](../CLAUDE.md)
 
 ## 🔍 故障排查
 
